@@ -12,6 +12,7 @@ const pages = {
 };
 
 const state = { page: "routes", snapshot: null, revision: -1, polling: false, failures: 0, editor: null, importMenuOpen: false, language: "" };
+const runFeedbackTimers = new Map();
 const content = document.querySelector("#content");
 const notices = document.querySelector("#notice-region");
 const primaryAction = document.querySelector("#primary-action");
@@ -387,7 +388,7 @@ function renderActions() {
     const triggerParts = safeArray(signal.values?.triggers).map(trigger => trigger.kind === "app-start" ? sourceText("App start") : trigger.kind === "keyboard" ? `${safeText(trigger.event, "keypress") === "keyrelease" ? sourceText("Key release") : sourceText("Key press")}: ${hotkeyLabel(trigger.hotkey)}` : trigger.kind === "tray" ? `${sourceText("Tray menu option")}: ${safeText(trigger.label)}` : trigger.kind === "mqtt" ? sourceText("MQTT / Home Assistant") : "").filter(Boolean);
     stack.append(element("article", { class: "card setting-row" }, [
       element("div", {}, [element("h3", { text: safeText(signal.name, t("automation.name")) }), summary, element("p", { class: "signal-trigger", text: triggerParts.join(" + ") || t("automation.noTrigger") })]),
-      element("div", { class: "button-row" }, [element("button", { class: "secondary", type: "button", text: t("common.run"), onclick: () => execute("signal.run", { id }) }), element("button", { class: "secondary", type: "button", text: t("common.edit"), onclick: () => openEntityEditor("signal", signal) }), element("button", { class: "text-button", type: "button", text: t("common.remove"), onclick: () => confirmAction(t("automation.removeTitle"), t("automation.removeMessage", { name: safeText(signal.name, t("automation.name")) }), "signal.delete", { id }) })])
+      element("div", { class: "button-row" }, [element("button", { class: runFeedbackTimers.has(id) ? "secondary run-feedback" : "secondary", type: "button", "data-run-signal": id, text: t("common.run"), onclick: () => runAutomation(id) }), element("button", { class: "secondary", type: "button", text: t("common.edit"), onclick: () => openEntityEditor("signal", signal) }), element("button", { class: "text-button", type: "button", text: t("common.remove"), onclick: () => confirmAction(t("automation.removeTitle"), t("automation.removeMessage", { name: safeText(signal.name, t("automation.name")) }), "signal.delete", { id }) })])
     ]));
   }
   content.replaceChildren(stack);
@@ -1151,6 +1152,32 @@ function confirmAction(title, message, method, params) {
   confirmDialog.dataset.method = method;
   confirmDialog.dataset.params = JSON.stringify(params);
   confirmDialog.showModal();
+}
+
+function updateRunFeedback(id, active) {
+  for (const button of content.querySelectorAll("button[data-run-signal]")) {
+    if (button.dataset.runSignal === id) button.classList.toggle("run-feedback", active);
+  }
+}
+
+async function runAutomation(id) {
+  window.clearTimeout(runFeedbackTimers.get(id));
+  const timer = window.setTimeout(() => {
+    runFeedbackTimers.delete(id);
+    updateRunFeedback(id, false);
+  }, 1000);
+  runFeedbackTimers.set(id, timer);
+  updateRunFeedback(id, true);
+  try {
+    await nativeRequest("signal.run", { id });
+  } catch (error) {
+    if (runFeedbackTimers.get(id) === timer) {
+      window.clearTimeout(timer);
+      runFeedbackTimers.delete(id);
+      updateRunFeedback(id, false);
+    }
+    showNotice(sourceText(safeText(error.message, t("error.operation"))), true);
+  }
 }
 
 async function execute(method, params) {

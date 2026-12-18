@@ -76,6 +76,7 @@ button:disabled { cursor: default; opacity: .55; }
 .primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
 .primary:hover { background: var(--accent-hover); }
 .secondary { background: transparent; }
+button.run-feedback, button.run-feedback:hover { background: var(--success); border-color: var(--success); color: #fff; }
 .danger { border-color: var(--danger); background: var(--danger); color: #fff; }
 .text-button { min-height: 28px; padding: 2px 7px; border-color: transparent; background: transparent; color: var(--accent); }
 .icon-button { width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: transparent; font-size: 22px; }
