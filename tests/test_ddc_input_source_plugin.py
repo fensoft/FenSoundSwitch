@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from ddc import (
@@ -139,6 +140,62 @@ class DdcInputHelpersTests(unittest.TestCase):
 
 
 class DdcInputSourcePluginTests(unittest.TestCase):
+    def test_absent_monitor_skips_step_and_manual_sequence_continues(self) -> None:
+        from plugin_manager import PluginManager, PluginRecord
+        from plugin_api import ActionHotkeyBinding, SlotAction
+        from settings import ActionSignal, ActionSlot
+
+        selected = monitor_ref().selection_key
+        parameters = {"selected_monitor": saved_monitor_selection_to_json(selected), "input_value": 0x11, "input_label": "HDMI1"}
+        for inventory in ([], [monitor_ref(path="other", serial="other")]):
+            with self.subTest(inventory=len(inventory)):
+                plugin = ddc_input_source_plugin.DdcInputSourcePlugin()
+                host, _, statuses, overlays = host_context()
+                plugin.initialize(host)
+                executed = []
+                manager = PluginManager.__new__(PluginManager)
+                manager._closing = threading.Event()
+                manager._inflight_lock = threading.Lock()
+                manager._inflight = {}
+                manager._post_to_ui = lambda callback: callback()
+                notices = []
+                manager._on_notice = notices.append
+                manager._records_by_id = {
+                    "ddc-input-source": PluginRecord(key="ddc", source="test", plugin=plugin, initialized=True, slot_actions=tuple(plugin.get_slot_actions())),
+                    "next": PluginRecord(key="next", source="test", plugin=SimpleNamespace(run_slot=lambda action, values: executed.append(action)), initialized=True, slot_actions=(SlotAction("run", "Run"),)),
+                }
+                signal = ActionSignal("test", "Set screen", ActionHotkeyBinding(None), "Run", (
+                    ActionSlot("ddc-input-source", "select-input", parameters), ActionSlot("next", "run", {})))
+                manager._action_signals = (signal,)
+                with patch.object(ddc_input_source_plugin, "enumerate_monitors", return_value=inventory), patch.object(ddc_input_source_plugin, "set_monitor_input_if_needed") as write:
+                    manager.dispatch_action_signal(signal.signal_id)
+                    with manager._inflight_lock:
+                        worker = manager._inflight.get("signal/test")
+                    if worker is not None:
+                        worker.join(1)
+                        self.assertFalse(worker.is_alive())
+                self.assertEqual(executed, ["run"])
+                self.assertEqual(notices, [])
+                self.assertEqual(statuses[-1], "Selected monitor is absent; input step skipped.")
+                self.assertEqual(overlays, [])
+                write.assert_not_called()
+                self.assertTrue(plugin._operation_lock.acquire(blocking=False))
+                plugin._operation_lock.release()
+
+    def test_ambiguous_monitor_and_ddc_failure_still_raise(self) -> None:
+        plugin = ddc_input_source_plugin.DdcInputSourcePlugin()
+        plugin.initialize(host_context()[0])
+        selected = monitor_ref().selection_key
+        parameters = {"selected_monitor": saved_monitor_selection_to_json(selected), "input_value": 0x11, "input_label": "HDMI1"}
+        ambiguous = [monitor_ref(path="one"), monitor_ref(path="two")]
+        with patch.object(ddc_input_source_plugin, "enumerate_monitors", return_value=ambiguous), patch.object(ddc_input_source_plugin, "set_monitor_input_if_needed") as write:
+            with self.assertRaises(DDCError):
+                plugin.run_slot("select-input", parameters)
+            write.assert_not_called()
+        with patch.object(ddc_input_source_plugin, "enumerate_monitors", return_value=[monitor_ref()]), patch.object(ddc_input_source_plugin, "set_monitor_input_if_needed", side_effect=DDCError("readback failed")):
+            with self.assertRaisesRegex(DDCError, "readback failed"):
+                plugin.run_slot("select-input", parameters)
+
     def test_initialize_does_not_touch_hardware(self) -> None:
         plugin = ddc_input_source_plugin.DdcInputSourcePlugin()
         host, _saved, statuses, _overlays = host_context()

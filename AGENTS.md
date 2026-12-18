@@ -208,6 +208,7 @@ Manual DDC tests can be audible and mutate monitor state. Record what was actual
 
 ## Gotchas and Things To Preserve
 
+- DDC input skip policy: only an absent (`MISSING`) selected monitor skips an automation step without writes. Ambiguous/unverifiable selection, enumeration and write/readback errors must still stop the sequence.
 
 - Do not perform blocking DDC work on the Tk thread.
 - Do not mutate Tk state directly from another thread. Keep callbacks small and exception-safe so `_poll_queues()` continues rescheduling itself.

@@ -317,6 +317,10 @@ for (const [language, values] of Object.entries({
   it: { "AVR": "AVR", "Mute AVR": "Silenzia AVR", "Mutes a configured AVR profile without toggling it back on.": "Silenzia un profilo AVR configurato senza riattivare l’audio.", "That AVR feature is unavailable.": "Questa funzione AVR non è disponibile.", "That AVR integration is unavailable.": "Questa integrazione AVR non è disponibile." }
 })) Object.assign(SOURCE_TRANSLATIONS[language], values);
 
+SOURCE_TRANSLATIONS["de"]["Selected monitor is absent; input step skipped."] = "Ausgewählter Monitor fehlt; Eingangsschritt übersprungen.";
+SOURCE_TRANSLATIONS["es"]["Selected monitor is absent; input step skipped."] = "El monitor seleccionado está ausente; se omite el paso de entrada.";
+SOURCE_TRANSLATIONS["fr"]["Selected monitor is absent; input step skipped."] = "Le moniteur sélectionné est absent ; étape de changement d’entrée ignorée.";
+SOURCE_TRANSLATIONS["it"]["Selected monitor is absent; input step skipped."] = "Il monitor selezionato è assente; passaggio di ingresso saltato.";
 
 Object.assign(SOURCE_TRANSLATIONS.de, { "Refresh input names": "Eingangsnamen aktualisieren" });
 Object.assign(SOURCE_TRANSLATIONS.es, { "Refresh input names": "Actualizar nombres de entrada" });

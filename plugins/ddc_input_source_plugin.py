@@ -307,6 +307,11 @@ class DdcInputSourcePlugin:
             selection, monitor_input = configured
             monitors = enumerate_monitors()
             match = match_selected_monitor(monitors, selection)
+            if match.status == SelectionMatchStatus.MISSING:
+                host = self._require_host()
+                host.logger.info("DDC input step skipped: selected monitor is absent.")
+                host.report_status("Selected monitor is absent; input step skipped.")
+                return
             if match.status != SelectionMatchStatus.FOUND or match.index is None:
                 raise DDCError("The selected monitor is unavailable or its identity is ambiguous.")
             changed = set_monitor_input_if_needed(monitors[match.index], monitor_input.value)

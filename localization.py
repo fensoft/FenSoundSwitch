@@ -776,6 +776,11 @@ for _locale, _values in {
     _source_translations[_locale].update(_values)
 
 
+_source_translations['de']['Selected monitor is absent; input step skipped.'] = 'Ausgewählter Monitor fehlt; Eingangsschritt übersprungen.'
+_source_translations['es']['Selected monitor is absent; input step skipped.'] = 'El monitor seleccionado está ausente; se omite el paso de entrada.'
+_source_translations['fr']['Selected monitor is absent; input step skipped.'] = 'Le moniteur sélectionné est absent ; étape de changement d’entrée ignorée.'
+_source_translations['it']['Selected monitor is absent; input step skipped.'] = 'Il monitor selezionato è assente; passaggio di ingresso saltato.'
+
 def set_language(language: str) -> None:
     global _language
     _language = language if language in {"en", "de", "es", "fr", "it"} else "en"

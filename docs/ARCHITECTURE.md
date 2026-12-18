@@ -207,6 +207,12 @@ All volume targets and readbacks exposed by `ddc.py` are clamped to `0`–`100`.
 
 A process-wide DDC operation lock prevents capability, input, and volume operations from entering monitorcontrol concurrently across route and automation workers.
 
+DDC input automation treats an exact selection match of `MISSING` as a skipped
+step: it reports the skip, performs no write or success overlay, releases the
+plugin operation lock and returns so the next slot runs. Other non-found match
+states, enumeration errors, write errors and unconfirmed readback still raise
+and stop the sequence. No alternate monitor is selected and no write is retried.
+
 The set/readback sequence is not a transaction and has no rollback. A write can reach the monitor before readback or topology validation fails. The GUI then marks volume unknown, disables control, reports uncertainty in the overlay/status, and performs read-only rediscovery without retrying the write.
 
 Application clamping defines the UI range; it does not prove that every device accepts every target. For example, the pinned dependency can raise `ValueError` when a monitor reports a maximum below the requested value. Such non-`VCPError` exceptions cross the generic GUI worker boundary and their message is shown in the status bar.

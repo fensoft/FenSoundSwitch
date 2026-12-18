@@ -636,13 +636,14 @@ class PluginManager:
                     "label": f"{record.name}: {action.label}",
                     "plugin_name": record.name,
                     "action_label": action.label,
+                    "category": self._signal_action_category(record.plugin_id, action.action_id),
                     "value": f"{record.plugin_id}/{action.action_id}",
                     "configurable": callable(getattr(record.plugin, "get_slot_ui", None)),
                     "description": action.description or f"Runs {action.label.lower()} using {record.name}.",
                 })
         category_order = {"AVR": 0, "Audio & Windows": 1, "Display & monitors": 2, "Integrations": 3, "System": 4, "Other": 5}
         options.sort(key=lambda option: (
-            category_order.get(self._signal_action_category(str(option["value"]).split("/", 1)[0]), 99),
+            category_order.get(str(option["category"]), 99),
             str(option["plugin_name"]).casefold(),
             str(option["action_label"]).casefold(),
         ))
@@ -671,8 +672,10 @@ class PluginManager:
         return ActionSlot(AvrActions.plugin_id, slot.action_id, parameters)
 
     @staticmethod
-    def _signal_action_category(plugin_id: str | None) -> str:
+    def _signal_action_category(plugin_id: str | None, action_id: str | None = None) -> str:
         normalized = (plugin_id or "").casefold()
+        if normalized == "system-automation" and action_id in {"set-brightness", "set-contrast"}:
+            return "Display & monitors"
         if any(token in normalized for token in ("denon", "onkyo", "pioneer", "sony", "yamaha", "avr")):
             return "AVR"
         if any(token in normalized for token in ("windows", "audio", "discord", "bluetooth", "soundcard", "microphone")):
