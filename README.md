@@ -15,6 +15,7 @@ Build named routes for the rooms and devices you use. Choose a monitor or receiv
 - Control compatible displays, Windows applications and soundcards, Bluetooth audio devices, HTTP JSON devices, and popular network receivers.
 - Optionally turn a configured receiver on and select its input when its route first activates.
 - Reuse named MQTT/Home Assistant broker configurations across volume routes, button-triggered automations, and raw or Home Assistant-compatible publish steps.
+- AVR automations offer **Set AVR input**, **Turn AVR on**, **Turn AVR off**, and **Mute AVR** once for all supported brands. Select a configured receiver profile; input choices follow that receiver. Mute explicitly keeps the receiver muted, while keyboard mute still toggles. Existing brand-specific saved actions remain supported.
 - See a clean Windows 11 or macOS-style volume overlay.
 - Keep the app quietly available in the notification area.
 - Build automations for monitor input, brightness, contrast, MQTT publishing, bounded HTTP requests, Windows power plans and audio devices, or optional Discord output switching. Run them when the app starts, from a keyboard shortcut, from a notification-area menu item, or from any combination of those triggers.

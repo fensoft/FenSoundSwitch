@@ -47,6 +47,7 @@ Always preserve Tk's thread affinity. Never call Tk methods from tray, hook, or 
 | `plugins/ddc_volume_plugin.py` | Bundled DDC volume provider, including plugin-owned monitor selection and active-only audio-output policy. |
 | `plugins/ddc_input_source_plugin.py` | Bundled stable-identity DDC monitor-input automation action with background capability discovery and verified writes. |
 | `plugins/denon_marantz_volume_plugin.py` | Bundled Denon/Marantz AVR main-zone provider using bounded outbound LAN TCP. |
+| `plugins/avr_base.py`, `plugins/avr_actions.py`, `plugins/avr_profiles.py` | Shared abstract AVR features, grouped automation facade, profile persistence and action forms. Preserve exact brand/profile selection, legacy slots, independent action instances and confirmed explicit mute-on. |
 | `plugins/discord_output_plugin.py` | Discord local RPC, OAuth/token refresh, Credential Manager storage/migration, plugin UI, and temporary output restoration. |
 | `plugins/audio_keepalive_plugin.py` | Configurable silent WASAPI playback to the current Windows default playback and/or voice endpoint. |
 | `plugins/onkyo_volume_plugin.py` | Bundled configurable Onkyo/Integra eISCP main-zone volume provider using bounded outbound LAN TCP. |
@@ -206,6 +207,7 @@ GUI, tray, hook, theme, or DDC changes require an authorized Windows/manual pass
 Manual DDC tests can be audible and mutate monitor state. Record what was actually exercised; do not imply hardware or OS coverage that was not run.
 
 ## Gotchas and Things To Preserve
+
 
 - Do not perform blocking DDC work on the Tk thread.
 - Do not mutate Tk state directly from another thread. Keep callbacks small and exception-safe so `_poll_queues()` continues rescheduling itself.

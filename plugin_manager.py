@@ -16,6 +16,9 @@ from tkinter import ttk
 from types import ModuleType
 from typing import Any, Callable, Iterable, Mapping
 
+from plugins.avr_base import AvrFeaturePlugin
+from plugins.avr_actions import AvrActions
+
 from plugins import (
     denon_marantz_volume_plugin,
     http_volume_plugin,
@@ -407,7 +410,8 @@ def discover_plugins(
     """Import bundled then external plugins, isolating every candidate failure."""
 
     records: list[PluginRecord] = []
-    seen_ids: set[str] = set()
+    # The grouped host facade owns this ID without appearing as an integration.
+    seen_ids: set[str] = {AvrActions.plugin_id}
     sequence = 0
 
     bundled: list[tuple[ModuleType, str]] = [
@@ -622,7 +626,9 @@ class PluginManager:
 
     def signal_action_options(self) -> tuple[dict[str, object], ...]:
         options: list[dict[str, object]] = []
-        for record in self.records:
+        records = [record for record in self.records if not isinstance(record.plugin, AvrFeaturePlugin)]
+        records.append(self._slot_record(AvrActions.plugin_id))
+        for record in records:
             if not record.initialized or record.plugin_id is None:
                 continue
             for action in record.slot_actions:
@@ -641,6 +647,28 @@ class PluginManager:
             str(option["action_label"]).casefold(),
         ))
         return tuple(options)
+
+    def _avr_providers(self) -> tuple[tuple[str, str, AvrFeaturePlugin], ...]:
+        return tuple((record.plugin_id, record.name, record.plugin) for record in self.records
+                     if record.initialized and record.plugin_id and isinstance(record.plugin, AvrFeaturePlugin))
+
+    def _slot_record(self, plugin_id: str) -> PluginRecord | None:
+        if plugin_id == AvrActions.plugin_id:
+            actions = AvrActions(self._avr_providers)
+            return PluginRecord(key=actions.plugin_id, source="Built-in actions", plugin_id=actions.plugin_id,
+                                name=actions.name, plugin=actions, initialized=True,
+                                slot_actions=tuple(actions.get_slot_actions()))
+        return self._records_by_id.get(plugin_id)
+
+    def present_action_slot(self, slot: ActionSlot) -> ActionSlot:
+        """Project legacy brand slots for editing without rewriting saved state."""
+        record = self._records_by_id.get(slot.plugin_id)
+        if record is None or not isinstance(record.plugin, AvrFeaturePlugin) or slot.action_id not in record.plugin.avr_features:
+            return slot
+        parameters = {"receiver": {"plugin_id": slot.plugin_id, "profile_id": slot.parameters.get("profile_id")}}
+        if "input" in slot.parameters:
+            parameters["input"] = slot.parameters["input"]
+        return ActionSlot(AvrActions.plugin_id, slot.action_id, parameters)
 
     @staticmethod
     def _signal_action_category(plugin_id: str | None) -> str:
@@ -803,7 +831,7 @@ class PluginManager:
         *,
         refresh: bool = False,
     ) -> dict[str, object] | None:
-        record = self._records_by_id.get(plugin_id)
+        record = self._slot_record(plugin_id)
         if record is None or not record.initialized or not any(
             action.action_id == action_id for action in record.slot_actions
         ):
@@ -822,7 +850,7 @@ class PluginManager:
         ui_action_id: str,
         values: Mapping[str, object],
     ) -> dict[str, object]:
-        record = self._records_by_id.get(plugin_id)
+        record = self._slot_record(plugin_id)
         if record is None or not record.initialized or not any(
             action.action_id == action_id for action in record.slot_actions
         ):
@@ -838,7 +866,7 @@ class PluginManager:
         action_id: str,
         parameters: Mapping[str, object],
     ) -> str:
-        record = self._records_by_id.get(plugin_id)
+        record = self._slot_record(plugin_id)
         if record is None or not record.initialized or not any(
             action.action_id == action_id for action in record.slot_actions
         ):
@@ -859,7 +887,7 @@ class PluginManager:
         action_id: str,
         parameters: Mapping[str, object],
     ) -> str | None:
-        record = self._records_by_id.get(plugin_id)
+        record = self._slot_record(plugin_id)
         if record is None or not record.initialized or not any(action.action_id == action_id for action in record.slot_actions):
             return None
         getter = getattr(record.plugin, "slot_icon", None)
@@ -909,12 +937,14 @@ class PluginManager:
                 if not isinstance(target, str):
                     raise ValueError("Select an action for every action step.")
                 plugin_id, separator, action_id = target.partition("/")
-                record = self._records_by_id.get(plugin_id)
+                record = self._slot_record(plugin_id)
                 if not separator or record is None or not record.initialized or not any(action.action_id == action_id for action in record.slot_actions):
                     raise ValueError("A selected automation action is unavailable.")
                 parameters = raw.get("parameters", {})
                 if not isinstance(parameters, dict):
                     raise ValueError("Automation action parameters must be an object.")
+                if plugin_id == AvrActions.plugin_id:
+                    parameters = record.plugin.invoke_slot_ui_action(action_id, "save", parameters)["values"]
                 slots.append(ActionSlot(plugin_id, action_id, parameters))
             if keyboard_event not in {"keypress", "keyrelease"}:
                 raise ValueError("Automation keyboard event is invalid.")
@@ -2150,7 +2180,7 @@ class PluginManager:
                     if self._closing.wait(slot.milliseconds / 1000.0):
                         break
                     continue
-                record = self._records_by_id.get(slot.plugin_id)
+                record = self._slot_record(slot.plugin_id)
                 if record is None or not record.initialized or record.plugin is None:
                     raise RuntimeError(f"Step {index + 1} action is unavailable.")
                 runner = getattr(record.plugin, "run_slot", None)

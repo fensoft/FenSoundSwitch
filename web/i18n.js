@@ -310,6 +310,19 @@ for (const language of ["de", "es", "fr", "it"]) {
   };
 }
 
+for (const [language, values] of Object.entries({
+  de: { "AVR": "AVR", "Mute AVR": "AVR stummschalten", "Mutes a configured AVR profile without toggling it back on.": "Schaltet ein konfiguriertes AVR-Profil stumm, ohne den Ton wieder einzuschalten.", "That AVR feature is unavailable.": "Diese AVR-Funktion ist nicht verfügbar.", "That AVR integration is unavailable.": "Diese AVR-Integration ist nicht verfügbar." },
+  es: { "AVR": "AVR", "Mute AVR": "Silenciar AVR", "Mutes a configured AVR profile without toggling it back on.": "Silencia un perfil AVR configurado sin volver a activar el sonido.", "That AVR feature is unavailable.": "Esa función AVR no está disponible.", "That AVR integration is unavailable.": "Esa integración AVR no está disponible." },
+  fr: { "AVR": "AVR", "Mute AVR": "Couper le son de l’AVR", "Mutes a configured AVR profile without toggling it back on.": "Coupe le son d’un profil AVR configuré sans le réactiver.", "That AVR feature is unavailable.": "Cette fonction AVR est indisponible.", "That AVR integration is unavailable.": "Cette intégration AVR est indisponible." },
+  it: { "AVR": "AVR", "Mute AVR": "Silenzia AVR", "Mutes a configured AVR profile without toggling it back on.": "Silenzia un profilo AVR configurato senza riattivare l’audio.", "That AVR feature is unavailable.": "Questa funzione AVR non è disponibile.", "That AVR integration is unavailable.": "Questa integrazione AVR non è disponibile." }
+})) Object.assign(SOURCE_TRANSLATIONS[language], values);
+
+
+Object.assign(SOURCE_TRANSLATIONS.de, { "Refresh input names": "Eingangsnamen aktualisieren" });
+Object.assign(SOURCE_TRANSLATIONS.es, { "Refresh input names": "Actualizar nombres de entrada" });
+Object.assign(SOURCE_TRANSLATIONS.fr, { "Refresh input names": "Actualiser les noms d’entrée" });
+Object.assign(SOURCE_TRANSLATIONS.it, { "Refresh input names": "Aggiorna nomi degli ingressi" });
+
 const STATUS_PREFIX_TRANSLATIONS = {
   de: { "Active": "Aktiv", "Active after mouse movement": "Aktiv nach Mausbewegung", "Configuration unavailable": "Konfiguration nicht verfügbar", "Initialization failed": "Initialisierung fehlgeschlagen", "Configuration failed": "Konfiguration fehlgeschlagen", "Authorization failed": "Autorisierung fehlgeschlagen", "Discovery failed": "Suche fehlgeschlagen", "Input change failed": "Eingangswechsel fehlgeschlagen", "Switch failed": "Wechsel fehlgeschlagen" },
   es: { "Active": "Activo", "Active after mouse movement": "Activo tras mover el ratón", "Configuration unavailable": "Configuración no disponible", "Initialization failed": "Falló la inicialización", "Configuration failed": "Falló la configuración", "Authorization failed": "Falló la autorización", "Discovery failed": "Falló la búsqueda", "Input change failed": "Falló el cambio de entrada", "Switch failed": "Falló el cambio" },

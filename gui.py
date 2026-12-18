@@ -1341,6 +1341,7 @@ class MonitorVolumeApp:
                     slot_values.append({"kind": "wait", "milliseconds": milliseconds})
                     slot_labels.append(f"wait {milliseconds / 1000:g}s")
                 else:
+                    slot = manager.present_action_slot(slot)
                     target = f"{slot.plugin_id}/{slot.action_id}"
                     if not any(option["value"] == target for option in signal_options_for_form):
                         signal_options_for_form.append({"label": f"Unavailable: {target}", "value": target, "configurable": False, "disabled": True})

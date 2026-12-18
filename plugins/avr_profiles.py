@@ -9,6 +9,8 @@ PROFILE_SCHEMA_VERSION = 1
 AVR_INPUT_ACTION = "set-input"
 AVR_POWER_ON_ACTION = "power-on"
 AVR_POWER_OFF_ACTION = "power-off"
+AVR_MUTE_ACTION = "mute"
+AVR_FEATURES = frozenset({AVR_INPUT_ACTION, AVR_POWER_ON_ACTION, AVR_POWER_OFF_ACTION, AVR_MUTE_ACTION})
 
 
 def load_profiles(raw: object, validate: Callable[[object], object]) -> dict[str, dict[str, object]]:
@@ -56,12 +58,13 @@ def slot_actions() -> list[object]:
         SlotAction(AVR_INPUT_ACTION, "Set AVR input", "Select an input on a configured AVR profile."),
         SlotAction(AVR_POWER_ON_ACTION, "Turn AVR on", "Powers on a configured AVR profile."),
         SlotAction(AVR_POWER_OFF_ACTION, "Turn AVR off", "Powers off a configured AVR profile."),
+        SlotAction(AVR_MUTE_ACTION, "Mute AVR", "Mutes a configured AVR profile without toggling it back on."),
     ]
 
 
 def slot_ui(action_id: str, parameters: Mapping[str, object], profiles: Mapping[str, Mapping[str, object]], inputs: list[dict[str, object]]) -> dict[str, object]:
     from plugin_api import plugin_ui_document
-    if action_id not in {AVR_INPUT_ACTION, AVR_POWER_ON_ACTION, AVR_POWER_OFF_ACTION}:
+    if action_id not in AVR_FEATURES:
         raise ValueError(f"Unknown AVR action {action_id!r}.")
     fields: list[dict[str, object]] = [{
         "id": "profile_id", "type": "choice", "label": "AVR profile",
@@ -85,7 +88,7 @@ def normalize_slot_parameters(action_id: str, values: Mapping[str, object], prof
         if not isinstance(input_name, str) or input_name not in input_values or not input_name:
             raise ValueError("Select a valid AVR input.")
         result["input"] = input_name
-    elif action_id not in {AVR_POWER_ON_ACTION, AVR_POWER_OFF_ACTION}:
+    elif action_id not in {AVR_POWER_ON_ACTION, AVR_POWER_OFF_ACTION, AVR_MUTE_ACTION}:
         raise ValueError(f"Unknown AVR action {action_id!r}.")
     return result
 
@@ -100,6 +103,8 @@ def slot_summary(action_id: str, parameters: Mapping[str, object], profiles: Map
         return f"{profile['name']} / On"
     if action_id == AVR_POWER_OFF_ACTION:
         return f"{profile['name']} / Off"
+    if action_id == AVR_MUTE_ACTION:
+        return f"{profile['name']} / Muted"
     return "Not configured"
 
 

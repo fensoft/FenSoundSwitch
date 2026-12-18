@@ -146,6 +146,16 @@ class PluginDiscoveryTests(unittest.TestCase):
         self.assertTrue(any("broken import" in record.status.lower() for record in failures))
         self.assertTrue(any("duplicate plugin id" in record.status.lower() for record in failures))
 
+    def test_grouped_avr_action_id_is_reserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            (directory / "duplicate.py").write_text(
+                PLUGIN_SOURCE.format(plugin_id="avr-actions", name="Duplicate"), encoding="utf-8"
+            )
+            records = discover_plugins([directory])
+        self.assertTrue(records[-1].is_failure)
+        self.assertIn("duplicate plugin id", records[-1].status.lower())
+
 
 class _FakePlugin:
     plugin_id = "fake"

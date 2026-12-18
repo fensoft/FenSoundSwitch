@@ -767,6 +767,15 @@ _plugin_error_start = re.compile(
 )
 
 
+for _locale, _values in {
+    "de": {"That AVR feature is unavailable.": "Diese AVR-Funktion ist nicht verfügbar.", "That AVR integration is unavailable.": "Diese AVR-Integration ist nicht verfügbar."},
+    "es": {"That AVR feature is unavailable.": "Esa función AVR no está disponible.", "That AVR integration is unavailable.": "Esa integración AVR no está disponible."},
+    "fr": {"That AVR feature is unavailable.": "Cette fonction AVR est indisponible.", "That AVR integration is unavailable.": "Cette intégration AVR est indisponible."},
+    "it": {"That AVR feature is unavailable.": "Questa funzione AVR non è disponibile.", "That AVR integration is unavailable.": "Questa integrazione AVR non è disponibile."},
+}.items():
+    _source_translations[_locale].update(_values)
+
+
 def set_language(language: str) -> None:
     global _language
     _language = language if language in {"en", "de", "es", "fr", "it"} else "en"

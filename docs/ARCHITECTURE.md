@@ -157,6 +157,28 @@ with monitor_ref.monitor:
 
 Application code never touches a raw physical-monitor handle; the dependency owns the wrapper and handle lifetime. Keep application calls inside the existing context-manager boundary, but do not assume that leaving the context itself destroys the pinned Windows backend's retained handle.
 
+### Shared AVR automation features
+
+`plugins/avr_base.py` defines `AvrFeaturePlugin`, the abstract feature contract
+implemented by Denon/Marantz, Onkyo/Integra, Pioneer/Elite, Sony and Yamaha.
+Each declares `avr_features` and `avr_input_options`, constructs an action output
+from an exact configuration snapshot, and implements `_execute_avr_action`.
+The base owns slot configuration, validation, summaries and execution lifetime.
+Each execution uses a separate output instance under its own lock, then closes
+it in `finally`; it never swaps a live route's configuration or cached connection.
+Mute sends explicit mute-on and requires confirmation; existing route mute
+toggles and volume behavior are unchanged.
+
+`plugins/avr_actions.py` provides the manager-owned `avr-actions` facade, not a
+discovered plugin; its ID is reserved during external discovery. The action chooser lists each supported feature once. Its
+receiver selector stores the exact `{plugin_id, profile_id}` pair, preventing
+same-ID profiles on different brands from colliding. Input options depend on
+that selector, and both saving and dispatch revalidate the selected capability,
+profile and input before any I/O. It uses the existing signal worker.
+Legacy brand-specific slots still execute directly; the GUI projects them to
+grouped slots for editing without rewriting settings at startup. Saving that
+editor persists the grouped representation within the existing slot schema.
+
 ### `MonitorRef` and selection identity
 
 Each immutable `MonitorRef` retains the transient index, monitorcontrol wrapper, description/ordinal, short GDI display name, and optional `MonitorIdentity`. The combobox adds `S/N <serial>` when usable, otherwise the short `DISPLAYn` name; the full device-interface path remains internal.

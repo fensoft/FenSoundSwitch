@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Mapping
 
 from plugin_api import PLUGIN_API_VERSION, HotkeySpec, PluginHostContext, plugin_ui_document, plugin_ui_result
-from plugins.avr_profiles import AVR_INPUT_ACTION, AVR_POWER_OFF_ACTION, AVR_POWER_ON_ACTION, load_profiles, new_profile_id, normalize_slot_parameters, profile_config, profile_options, save_payload, slot_actions, slot_summary, slot_ui
+from plugins.avr_base import AvrFeaturePlugin
+from plugins.avr_profiles import AVR_FEATURES, AVR_MUTE_ACTION, AVR_INPUT_ACTION, AVR_POWER_OFF_ACTION, AVR_POWER_ON_ACTION, load_profiles, new_profile_id, profile_options, save_payload
 
 
 CONFIG_SCHEMA_VERSION = 1
@@ -164,7 +165,9 @@ def _parse_mute_line(line: bytes) -> bool | None:
     return None
 
 
-class YamahaVolumePlugin:
+class YamahaVolumePlugin(AvrFeaturePlugin):
+    avr_features = AVR_FEATURES
+    avr_input_options = INPUT_OPTIONS
     plugin_id = "yamaha-volume"
     name = "Yamaha YNCA volume"
     description = "Controls a configured Yamaha network receiver main zone through its YNCA TCP interface."
@@ -272,36 +275,25 @@ class YamahaVolumePlugin:
     def on_volume_topology_changed(self) -> None:
         return
 
-    def get_slot_actions(self):
-        return slot_actions()
+    def _create_avr_action_output(self, config: Mapping[str, object]) -> "YamahaVolumePlugin":
+        instance = type(self)()
+        instance._config = _valid_config({"schema_version": CONFIG_SCHEMA_VERSION, **config})
+        return instance
 
-    def get_slot_ui(self, action_id, parameters):
-        return slot_ui(action_id, parameters, self._profiles, [{"label": label, "value": value} for label, value in INPUT_OPTIONS if value])
-
-    def invoke_slot_ui_action(self, action_id, ui_action_id, values):
-        if ui_action_id != "save":
-            raise ValueError("Unknown AVR action configuration action.")
-        normalized = normalize_slot_parameters(action_id, values, self._profiles, set(INPUT_VALUES) - {""})
-        return plugin_ui_result("save", values=normalized)
-
-    def slot_summary(self, action_id, parameters):
-        return slot_summary(action_id, parameters, self._profiles)
-
-    def run_slot(self, action_id, parameters):
-        values = normalize_slot_parameters(action_id, parameters, self._profiles, set(INPUT_VALUES) - {""})
-        config = _valid_config({"schema_version": CONFIG_SCHEMA_VERSION, **profile_config(values, self._profiles)})
-        previous = self._config
-        self._config = config
-        try:
-            if action_id == AVR_INPUT_ACTION:
-                command = f"@MAIN:INP={values['input']}\r\n".encode("ascii")
-            elif action_id == AVR_POWER_ON_ACTION:
-                command = b"@MAIN:PWR=On\r\n"
-            else:
-                command = b"@MAIN:PWR=Standby\r\n"
-            self._send_unconfirmed(command)
-        finally:
-            self._config = previous
+    def _execute_avr_action(self, action_id: str, values: Mapping[str, object]) -> None:
+        if action_id == AVR_INPUT_ACTION:
+            command = f"@MAIN:INP={values['input']}\r\n".encode("ascii")
+        elif action_id == AVR_POWER_ON_ACTION:
+            command = b"@MAIN:PWR=On\r\n"
+        elif action_id == AVR_POWER_OFF_ACTION:
+            command = b"@MAIN:PWR=Standby\r\n"
+        elif action_id == AVR_MUTE_ACTION:
+            command = b"@MAIN:MUTE=On\r\n"
+        else:
+            raise ValueError("That AVR feature is unavailable.")
+        self._send_unconfirmed(command)
+        if action_id == AVR_MUTE_ACTION and self._request_mute_locked((b"@MAIN:MUTE=?\r\n",)) is not True:
+            raise YamahaError("The receiver did not confirm its main-zone mute state.")
 
     def read_volume(self) -> int:
         with self._lock:
