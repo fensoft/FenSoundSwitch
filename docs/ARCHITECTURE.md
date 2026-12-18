@@ -169,6 +169,21 @@ it in `finally`; it never swaps a live route's configuration or cached connectio
 Mute sends explicit mute-on and requires confirmation; existing route mute
 toggles and volume behavior are unchanged.
 
+Onkyo input forms optionally query `NRIQSTN` on a separate short-lived TCP
+connection from the `onkyo-input-names` daemon, never from Tk or startup.
+The worker first reads `SLIQSTN` independently of NRI and caches its validated
+known input ID by profile/host/port. The grouped picker alone decorates that ID
+with a star; summaries, selected values and persistence stay unchanged. Refresh
+clears previous current-input observations so failed reads cannot retain a stale star.
+Time and response size are bounded; XML entities/DTDs are rejected. Only
+enabled main-zone names for existing supported input IDs become display labels.
+The in-memory cache is scoped by profile ID and host/port, with standard-label
+fallback on unavailable metadata. The shared facade polls the existing loading
+form state and exposes Refresh input names. Saved IDs and execution validation
+do not depend on receiver labels. The editor falls back after five seconds even
+if OS hostname resolution stalls; the occupied worker slot prevents overlapping
+queries, and late metadata is discarded. Shutdown cancels discovery and discards late results.
+
 `plugins/avr_actions.py` provides the manager-owned `avr-actions` facade, not a
 discovered plugin; its ID is reserved during external discovery. The action chooser lists each supported feature once. Its
 receiver selector stores the exact `{plugin_id, profile_id}` pair, preventing

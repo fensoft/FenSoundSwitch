@@ -6,6 +6,21 @@ All notable changes to this project are documented in this file.
 
 No changes yet.
 
+## [1.5.0] - 2026-12-19
+
+### Changed
+
+- DDC input automation skips an absent selected monitor instead of stopping the sequence; ambiguous identity and actual DDC failures still stop it.
+- Manual Run flashes its button green for one second without an Applying change banner.
+- DDC brightness and contrast actions are grouped under Display & monitors.
+- Grouped AVR input and power automation actions across receiver brands using a shared capability-based abstract class. Each action selects a configured receiver; existing saved actions remain compatible.
+
+### Added
+
+- Onkyo input pickers show a star beside the last confirmed active input using a read-only query independent of input-name discovery.
+- Onkyo input actions use receiver-reported names when available, including renamed inputs, with background discovery and standard-label fallback.
+- Added a shared AVR Mute automation action with confirmed mute-on behavior. Repeating it keeps the receiver muted; keyboard mute continues to toggle.
+
 ## [1.4.0] - 2026-11-16
 
 ### Added

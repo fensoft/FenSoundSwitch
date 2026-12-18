@@ -781,6 +781,18 @@ _source_translations['es']['Selected monitor is absent; input step skipped.'] = 
 _source_translations['fr']['Selected monitor is absent; input step skipped.'] = 'Le moniteur sélectionné est absent ; étape de changement d’entrée ignorée.'
 _source_translations['it']['Selected monitor is absent; input step skipped.'] = 'Il monitor selezionato è assente; passaggio di ingresso saltato.'
 
+for _locale, _invalid, _timeout in (
+    ("de", "Der Receiver hat ungültige Eingangsnamen zurückgegeben.", "Zeitüberschreitung beim Abrufen der Eingangsnamen."),
+    ("es", "El receptor devolvió nombres de entrada no válidos.", "Se agotó el tiempo de espera de los nombres de entrada."),
+    ("fr", "Le récepteur a renvoyé des noms d’entrée invalides.", "Délai dépassé lors de la lecture des noms d’entrée."),
+    ("it", "Il ricevitore ha restituito nomi degli ingressi non validi.", "Tempo scaduto durante la lettura dei nomi degli ingressi."),
+):
+    _source_translations[_locale].update({
+        "The receiver returned invalid input-name information.": _invalid,
+        "Timed out waiting for receiver input names.": _timeout,
+    })
+
+
 def set_language(language: str) -> None:
     global _language
     _language = language if language in {"en", "de", "es", "fr", "it"} else "en"

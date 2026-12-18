@@ -208,6 +208,7 @@ Manual DDC tests can be audible and mutate monitor state. Record what was actual
 
 ## Gotchas and Things To Preserve
 
+- Onkyo input names are read-only NRI metadata fetched off Tk when editing input actions. Preserve known command IDs, per-profile/host/port cache isolation, bounded query/response parsing, fallback labels, and mocked network tests; never query a live AVR for automated validation.
 - DDC input skip policy: only an absent (`MISSING`) selected monitor skips an automation step without writes. Ambiguous/unverifiable selection, enumeration and write/readback errors must still stop the sequence.
 
 - Do not perform blocking DDC work on the Tk thread.

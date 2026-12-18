@@ -1010,10 +1010,11 @@ async function loadSlotEditor(refreshOnOpen = false) {
   const editor = state.slotEditor;
   if (!editor) return;
   try {
-    const form = await nativeRequest("slot.ui", { target: editor.target, parameters: editor.row._parameters || {}, refresh: refreshOnOpen });
+    const form = await nativeRequest("slot.ui", { target: editor.target, parameters: editor.draftParameters ?? editor.row._parameters ?? {}, refresh: refreshOnOpen });
     if (state.slotEditor !== editor) return;
     editor.actionId = safeText(form.action_id);
-    editor.refreshActionId = safeText(safeArray(form.actions).find(action => action.kind === "action" && action.hidden !== true)?.id);
+    const refreshAction = safeArray(form.actions).find(action => action.kind === "action" && action.hidden !== true);
+    editor.refreshActionId = safeText(refreshAction?.id);
     document.querySelector("#slot-title").textContent = sourceText(safeText(form.title, t("dialog.configureStep")));
     const loading = form.state === "loading";
     const ready = form.state === "ready";
@@ -1031,6 +1032,7 @@ async function loadSlotEditor(refreshOnOpen = false) {
       for (const controller of container.querySelectorAll('input[type="checkbox"], select')) controller.addEventListener("change", () => syncConditionalFields(container));
     }
     const refresh = document.querySelector("#slot-refresh");
+    refresh.textContent = sourceText(safeText(refreshAction?.label, t("dialog.refreshMonitors")));
     refresh.hidden = !editor.refreshActionId;
     refresh.disabled = loading;
     document.querySelector("#slot-save").hidden = !ready;
@@ -1046,15 +1048,23 @@ async function loadSlotEditor(refreshOnOpen = false) {
   }
 }
 
+function collectSlotEditorValues() {
+  const values = {};
+  for (const input of document.querySelector("#slot-fields").querySelectorAll("[name]")) values[input.getAttribute("name")] = input.dataset.hotkey !== undefined ? JSON.parse(input.dataset.hotkey) : input.type === "checkbox" ? input.checked : input.type === "number" && input.value !== "" ? Number(input.value) : input.selectedOptions?.[0]?.dataset.json === "true" ? JSON.parse(input.value) : input.value;
+  return values;
+}
+
 async function refreshSlotEditor() {
   const editor = state.slotEditor;
   if (!editor?.refreshActionId) return;
+  editor.draftParameters = collectSlotEditorValues();
   const refresh = document.querySelector("#slot-refresh");
   refresh.disabled = true;
   document.querySelector("#slot-save").hidden = true;
   document.querySelector("#slot-fields").replaceChildren(element("p", { class: "muted", text: t("editor.discovering") }));
   try {
-    await nativeRequest("slot.action", { target: editor.target, action_id: editor.refreshActionId, values: {} });
+    await nativeRequest("slot.action", { target: editor.target, action_id: editor.refreshActionId, values: editor.draftParameters });
+    if (state.slotEditor !== editor) return;
     await loadSlotEditor();
   } catch (error) {
     const target = document.querySelector("#slot-error"); target.textContent = sourceText(safeText(error.message, t("error.pluginDiscovery"))); target.hidden = false; target.focus();
@@ -1068,8 +1078,7 @@ async function saveSlotEditor(event) {
   if (!state.slotEditor || !slotForm.reportValidity()) return;
   const save = document.querySelector("#slot-save");
   save.disabled = true; save.textContent = t("common.saving");
-  const values = {};
-  for (const input of document.querySelector("#slot-fields").querySelectorAll("[name]")) values[input.getAttribute("name")] = input.dataset.hotkey !== undefined ? JSON.parse(input.dataset.hotkey) : input.type === "checkbox" ? input.checked : input.type === "number" && input.value !== "" ? Number(input.value) : input.selectedOptions?.[0]?.dataset.json === "true" ? JSON.parse(input.value) : input.value;
+  const values = collectSlotEditorValues();
   try {
     const result = await nativeRequest("slot.save", { target: state.slotEditor.target, action_id: state.slotEditor.actionId, values });
     state.slotEditor.row._parameters = result.parameters || {};

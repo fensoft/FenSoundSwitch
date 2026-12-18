@@ -5,6 +5,7 @@ import os
 import socket
 import threading
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -18,7 +19,9 @@ CONFIG_SCHEMA_VERSION = 1
 DEFAULT_PORT = 60128
 CONNECT_TIMEOUT_SECONDS = 2.0
 IO_TIMEOUT_SECONDS = 2.0
+INPUT_NAMES_REFRESH_SECONDS = 5.0
 MAX_PACKET_SIZE = 4096
+MAX_NRI_PACKET_SIZE = 128 * 1024
 INPUT_OPTIONS = (
     ("Do not change input", ""),
     ("Video 1 / VCR-DVR", "00"),
@@ -107,8 +110,9 @@ def encode_eiscp(payload: bytes) -> bytes:
 class EiscpParser:
     """Incrementally extracts payloads from a TCP eISCP byte stream."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_packet_size: int = MAX_PACKET_SIZE) -> None:
         self._buffer = bytearray()
+        self._max_packet_size = max_packet_size
 
     def feed(self, data: bytes) -> list[bytes]:
         self._buffer.extend(data)
@@ -125,7 +129,7 @@ class EiscpParser:
                 continue
             header_size = int.from_bytes(self._buffer[4:8], "big")
             data_size = int.from_bytes(self._buffer[8:12], "big")
-            if header_size < 16 or header_size > MAX_PACKET_SIZE or data_size > MAX_PACKET_SIZE:
+            if header_size < 16 or header_size > self._max_packet_size or data_size > self._max_packet_size:
                 del self._buffer[:4]
                 continue
             packet_size = header_size + data_size
@@ -134,6 +138,106 @@ class EiscpParser:
             messages.append(bytes(self._buffer[header_size:packet_size]))
             del self._buffer[:packet_size]
         return messages
+
+
+def _parse_input_names(payload: bytes) -> dict[str, str]:
+    """NRI labels are display metadata, never a source of new command IDs."""
+    message = "The receiver returned invalid input-name information."
+    if not payload.startswith(b"!1NRI") or len(payload) > MAX_NRI_PACKET_SIZE:
+        raise OnkyoError(message)
+    try:
+        xml = payload[5:].rstrip(b"\x1a\r\n").decode("utf-8")
+        if "<!DOCTYPE" in xml.upper() or "<!ENTITY" in xml.upper() or "\x00" in xml:
+            raise ValueError(message)
+        root = ET.fromstring(xml)
+    except (UnicodeError, ValueError, ET.ParseError) as exc:
+        raise OnkyoError(message) from exc
+    if root.tag != "response":
+        raise OnkyoError(message)
+    names: dict[str, str] = {}
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for selector in root.findall("./device/selectorlist/selector"):
+        input_id = selector.get("id", "").upper()
+        if not input_id or input_id not in INPUT_VALUES:
+            continue
+        if input_id in seen:
+            duplicates.add(input_id)
+        seen.add(input_id)
+        try:
+            main_zone = bool(int(selector.get("zone", "1"), 16) & 1)
+        except ValueError:
+            continue
+        name = selector.get("name", "").strip()
+        if selector.get("value", "1") != "1" or not main_zone or not name or len(name) > 128:
+            continue
+        if any(ord(char) < 32 or ord(char) == 127 for char in name):
+            continue
+        names[input_id] = name
+    return {key: value for key, value in names.items() if key not in duplicates}
+
+
+def _read_current_input(config: ReceiverConfig, cancelled: threading.Event) -> str | None:
+    """Query the active input without switching it; works independently of NRI."""
+    if cancelled.is_set():
+        return None
+    connection = socket.create_connection((config.host, config.port), timeout=CONNECT_TIMEOUT_SECONDS)
+    try:
+        if cancelled.is_set():
+            return None
+        connection.settimeout(IO_TIMEOUT_SECONDS)
+        connection.sendall(encode_eiscp(b"!1SLIQSTN\r"))
+        parser = EiscpParser()
+        deadline = time.monotonic() + IO_TIMEOUT_SECONDS
+        received = 0
+        while not cancelled.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            connection.settimeout(remaining)
+            data = connection.recv(MAX_PACKET_SIZE)
+            received += len(data)
+            if not data or received > MAX_PACKET_SIZE * 4:
+                return None
+            for payload in parser.feed(data):
+                if payload.startswith(b"!1SLI"):
+                    value = payload[5:].rstrip(b"\x1a\r\n").decode("ascii", errors="replace")
+                    return value if value and value in INPUT_VALUES else None
+    finally:
+        connection.close()
+    return None
+
+
+def _read_input_names(config: ReceiverConfig, cancelled: threading.Event) -> dict[str, str]:
+    """Bounded read-only query on a connection independent of routed volume."""
+    if cancelled.is_set():
+        return {}
+    connection = socket.create_connection((config.host, config.port), timeout=CONNECT_TIMEOUT_SECONDS)
+    try:
+        if cancelled.is_set():
+            return {}
+        connection.settimeout(IO_TIMEOUT_SECONDS)
+        connection.sendall(encode_eiscp(b"!1NRIQSTN\r"))
+        parser = EiscpParser(MAX_NRI_PACKET_SIZE)
+        deadline = time.monotonic() + IO_TIMEOUT_SECONDS
+        received_size = 0
+        while not cancelled.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OnkyoError("Timed out waiting for receiver input names.")
+            connection.settimeout(remaining)
+            data = connection.recv(MAX_PACKET_SIZE)
+            if not data:
+                raise OnkyoError("The receiver closed the eISCP connection.")
+            received_size += len(data)
+            if received_size > MAX_NRI_PACKET_SIZE * 2:
+                raise OnkyoError("The receiver returned invalid input-name information.")
+            for payload in parser.feed(data):
+                if payload.startswith(b"!1NRI"):
+                    return _parse_input_names(payload)
+        return {}
+    finally:
+        connection.close()
 
 
 def _valid_config(value: object) -> ReceiverConfig | None:
@@ -201,6 +305,7 @@ def _main_zone_mute(payload: bytes) -> bool | None:
 class OnkyoVolumePlugin(AvrFeaturePlugin):
     avr_features = AVR_FEATURES
     avr_input_options = INPUT_OPTIONS
+    supports_avr_input_name_refresh = True
     plugin_id = "onkyo-volume"
     name = "Onkyo eISCP volume"
     description = (
@@ -219,6 +324,89 @@ class OnkyoVolumePlugin(AvrFeaturePlugin):
         self._lock = threading.Lock()
         self._activation_complete = False
         self._profiles: dict[str, dict[str, object]] = {}
+        self._input_names_lock = threading.Lock()
+        self._input_names: dict[tuple[str, str, int], dict[str, str]] = {}
+        self._current_inputs: dict[tuple[str, str, int], str] = {}
+        self._input_names_loading = False
+        self._input_names_deadline = 0.0
+        self._input_names_worker: threading.Thread | None = None
+        self._input_names_cancelled = threading.Event()
+
+    def _input_name_config(self, profile_id: object) -> ReceiverConfig | None:
+        profile = self._profiles.get(profile_id) if isinstance(profile_id, str) else None
+        config = profile.get("config") if isinstance(profile, dict) else None
+        return _valid_config({"schema_version": CONFIG_SCHEMA_VERSION, **config}) if isinstance(config, dict) else None
+
+    def avr_input_options_for_profile(self, profile_id: object) -> tuple[tuple[str, str], ...]:
+        config = self._input_name_config(profile_id)
+        if config is None:
+            return INPUT_OPTIONS
+        with self._input_names_lock:
+            names = self._input_names.get((profile_id, config.host, config.port), {})
+        return tuple((names.get(value, label), value) for label, value in INPUT_OPTIONS)
+
+    def avr_input_names_loading(self) -> bool:
+        with self._input_names_lock:
+            # DNS resolution cannot be interrupted by a socket timeout. Stop
+            # blocking the editor independently; keep the worker slot occupied
+            # until it returns, and discard metadata arriving after this limit.
+            return self._input_names_loading and time.monotonic() < self._input_names_deadline
+
+    def avr_current_input_for_profile(self, profile_id: object) -> str | None:
+        config = self._input_name_config(profile_id)
+        if config is None:
+            return None
+        with self._input_names_lock:
+            return self._current_inputs.get((profile_id, config.host, config.port))
+
+    def refresh_avr_input_names(self) -> None:
+        # Called on Tk; copy configs before handing immutable identities to I/O.
+        profiles = tuple((profile_id, config) for profile_id in self._profiles
+                         if (config := self._input_name_config(profile_id)) is not None)
+        with self._input_names_lock:
+            if self._input_names_loading or self._input_names_cancelled.is_set() or not profiles:
+                return
+            current_keys = {(profile_id, config.host, config.port) for profile_id, config in profiles}
+            self._input_names = {key: names for key, names in self._input_names.items() if key in current_keys}
+            self._current_inputs.clear()
+            self._input_names_loading = True
+            self._input_names_deadline = time.monotonic() + INPUT_NAMES_REFRESH_SECONDS
+            worker = threading.Thread(target=self._refresh_input_names_worker, args=(profiles,),
+                                      name="onkyo-input-names", daemon=True)
+            self._input_names_worker = worker
+        try:
+            worker.start()
+        except RuntimeError:
+            with self._input_names_lock:
+                self._input_names_loading = False
+                self._input_names_worker = None
+
+    def _refresh_input_names_worker(self, profiles: tuple[tuple[str, ReceiverConfig], ...]) -> None:
+        try:
+            for profile_id, config in profiles:
+                if self._input_names_cancelled.is_set() or time.monotonic() >= self._input_names_deadline:
+                    break
+                try:
+                    current = _read_current_input(config, self._input_names_cancelled)
+                except Exception:
+                    current = None
+                with self._input_names_lock:
+                    if current and not self._input_names_cancelled.is_set() and time.monotonic() < self._input_names_deadline:
+                        self._current_inputs[(profile_id, config.host, config.port)] = current
+                if self._input_names_cancelled.is_set() or time.monotonic() >= self._input_names_deadline:
+                    break
+                try:
+                    names = _read_input_names(config, self._input_names_cancelled)
+                except Exception as exc:
+                    if self._host is not None:
+                        self._host.logger.debug("Onkyo input names unavailable (%s); keeping fallback labels.", exc.__class__.__name__)
+                    continue
+                with self._input_names_lock:
+                    if not self._input_names_cancelled.is_set() and time.monotonic() < self._input_names_deadline:
+                        self._input_names[(profile_id, config.host, config.port)] = names
+        finally:
+            with self._input_names_lock:
+                self._input_names_loading = False
 
     def initialize(self, host: PluginHostContext) -> None:
         self._host = host
@@ -363,9 +551,13 @@ class OnkyoVolumePlugin(AvrFeaturePlugin):
             return self._request_mute_locked(b"!1AMTTG\r")
 
     def shutdown(self, timeout: float) -> bool:
+        self._input_names_cancelled.set()
         with self._lock:
             self._close_transport_locked()
-        return True
+        worker = self._input_names_worker
+        if worker is not None and worker.is_alive():
+            worker.join(max(0.0, timeout))
+        return worker is None or not worker.is_alive()
 
     def _request_volume_locked(self, command: bytes) -> int:
         try:
