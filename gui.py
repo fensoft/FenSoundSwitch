@@ -78,7 +78,7 @@ from native_platform import (
     TraySignalMenuItem,
     get_user_default_locale_name,
 )
-from web_presentation import PresentationSnapshot, UserActionError, WebPresentationController
+from web_presentation import MAX_STRING_LENGTH, PresentationSnapshot, UserActionError, WebPresentationController
 from updater import (
     DownloadedUpdate,
     ReleaseUpdate,
@@ -198,6 +198,8 @@ class MonitorVolumeApp:
         self._route_volume_queue: queue.Queue[tuple[str, int]] = queue.Queue()
         self._route_key_queue: queue.Queue[tuple[str, int, bool]] = queue.Queue()
         self._route_mute_queue: queue.Queue[str | None] = queue.Queue()
+        self._route_set_mute_queue: queue.Queue[tuple[str, bool]] = queue.Queue()
+        self._route_mqtt_command_queue: queue.Queue[tuple[str, str, object, int]] = queue.Queue(maxsize=128)
         self._route_repeat_scheduler = RouteInputRepeatScheduler()
         self._pending_route_deltas: dict[str, int] = {}
         self._pending_route_volumes: dict[str, int] = {}
@@ -1159,6 +1161,8 @@ class MonitorVolumeApp:
                 on_route_volume=self._queue_route_input_volume,
                 on_route_key=self._queue_route_input_key,
                 on_route_mute=self._queue_route_mute,
+                on_route_set_mute=self._queue_route_set_mute,
+                on_route_mqtt_command=self._queue_route_mqtt_command,
                 on_action_signals_changed=self._sync_tray_menu_state,
             )
             manager.start()
@@ -1240,7 +1244,7 @@ class MonitorVolumeApp:
             post_to_ui=self._post_to_ui,
             get_snapshot=self._web_snapshot,
             dispatch_action=self._dispatch_localized_web_action,
-            allowed_actions={"route.save", "route.endpoint-form", "route.endpoint-action", "route.delete", "signal.save", "signal.delete", "signal.run", "slot.ui", "slot.action", "slot.save", "mqtt.profile.save", "mqtt.profile.delete", "avr.profile.save", "avr.profile.delete", "action.save", "plugin.action", "appearance.save", "settings.save", "config.export", "config.import", "config.restore-default", "diagnostics.refresh", "update.check", "update.install"},
+            allowed_actions={"route.audio-sources", "route.save", "route.endpoint-form", "route.endpoint-action", "route.delete", "signal.save", "signal.delete", "signal.run", "slot.ui", "slot.action", "slot.save", "mqtt.profile.save", "mqtt.profile.delete", "avr.profile.save", "avr.profile.delete", "action.save", "plugin.action", "appearance.save", "settings.save", "config.export", "config.import", "config.restore-default", "diagnostics.refresh", "update.check", "update.install"},
             on_exit=self.on_close,
             on_minimize=self._on_web_minimize,
             on_visibility=self._on_web_visibility,
@@ -1257,11 +1261,71 @@ class MonitorVolumeApp:
                 self.root.deiconify()
                 self.root.state("normal")
 
+    def _route_mqtt_fields(self, parameters: Mapping[str, object] | None = None, audio_source: object = None) -> list[dict[str, object]]:
+        profiles = list(self._plugin_manager.mqtt_profile_options())
+        sources = [{'value': 'auto', 'label': 'Automatic (route audio source)'}, {'value': 'off', 'label': 'Disabled'}]
+        selected_source = audio_source if audio_source is not None else (parameters or {}).get('audio_level_source', 'auto')
+        if isinstance(selected_source, dict):
+            sources.append({'value': selected_source, 'label': str(selected_source.get('display_name', 'Saved source'))})
+        if parameters is not None and 'profile_id' not in parameters:
+            profiles.insert(0, {'value': '', 'label': 'Legacy broker (preserved)'})
+        return [
+            {'key': 'mqtt_enabled', 'type': 'boolean', 'label': 'MQTT sync', 'default': False},
+            {'key': 'mqtt_profile_id', 'type': 'select', 'label': 'MQTT profile', 'options': profiles, 'visible_when': 'mqtt_enabled'},
+            {'key': 'mqtt_ha_name', 'type': 'text', 'label': 'Home Assistant name', 'visible_when': 'mqtt_enabled'},
+            {'key': 'mqtt_ha_id', 'type': 'text', 'label': 'Home Assistant ID', 'visible_when': 'mqtt_enabled'},
+            {'key': 'mqtt_max_value', 'type': 'number', 'label': 'Maximum volume', 'default': 100, 'min': 1, 'max': 100, 'visible_when': 'mqtt_enabled'},
+            {'key': 'mqtt_audio_level_source', 'type': 'select', 'label': 'Audio level source (10 s peak)', 'options': sources, 'visible_when': 'mqtt_enabled'},
+        ]
+
+    def _route_mqtt_parameters(self, values: Mapping[str, object], existing: Any = None) -> dict[str, object] | None:
+        previous = existing.mqtt_sync if existing is not None else None
+        if 'mqtt_enabled' not in values:
+            return previous
+        if type(values['mqtt_enabled']) is not bool:
+            raise ValueError('MQTT sync setting must be boolean.')
+        if not values['mqtt_enabled']:
+            return None
+        if previous is not None and 'profile_id' not in previous and not values.get('mqtt_profile_id'):
+            parameters = {**previous, 'max_value': values.get('mqtt_max_value', previous.get('max_value', 100))}
+        else:
+            parameters = {'profile_id': values.get('mqtt_profile_id', ''), 'ha_name': values.get('mqtt_ha_name', ''),
+                          'ha_id': values.get('mqtt_ha_id', ''), 'max_value': values.get('mqtt_max_value', 100)}
+        parameters['audio_level_source'] = values.get('mqtt_audio_level_source', (previous or {}).get('audio_level_source', 'auto'))
+        return self._plugin_manager.validate_route_mqtt(parameters)
+
+    def _web_audio_level_sources(self, refresh: bool = False) -> dict[str, object]:
+        query = getattr(self, '_audio_level_source_query', None)
+        if query is None or (refresh and query.get('state') != 'loading'):
+            query = {'state': 'loading', 'options': []}
+            self._audio_level_source_query = query
+            def discover() -> None:
+                try:
+                    import core_audio
+                    endpoints = core_audio.enumerate_render_endpoints()
+                    result = {'state': 'ready', 'options': [
+                        {'value': {'endpoint_id': endpoint.endpoint_id, 'display_name': endpoint.display_name}, 'label': endpoint.display_name}
+                        for endpoint in endpoints[:100]]}
+                except Exception as exc:
+                    LOGGER.warning('Audio level source discovery failed (%s).', type(exc).__name__)
+                    result = {'state': 'error', 'options': []}
+                def complete() -> None:
+                    if not self._closing and self._audio_level_source_query is query:
+                        self._audio_level_source_query = result
+                self._post_to_ui(complete)
+            threading.Thread(target=discover, name='audio-level-source-discovery', daemon=True).start()
+        return dict(self._audio_level_source_query)
+
+    def _web_diagnostic_text(self) -> str:
+        # Keep the newest entries within the per-string IPC limit. Retained
+        # files and the native log viewer are not truncated by this UI bound.
+        return read_log_contents()[-MAX_STRING_LENGTH:]
+
     def _web_snapshot(self) -> PresentationSnapshot:
         self._presentation_revision += 1
         manager = self._plugin_manager
         statuses = {item.provider_id: item for item in self._get_volume_statuses()}
-        inputs = [{"label": r.input_name, "value": r.input_id, "description": r.description} for r in manager.records if r.initialized and r.input_id]
+        inputs = [{"label": "None", "value": "", "description": "No local input binding."}] + [{"label": r.input_name, "value": r.input_id, "description": r.description} for r in manager.records if r.initialized and r.input_id and r.input_id != "mqtt"]
         outputs = [{"label": r.name, "value": r.plugin_id, "description": r.description} for r in manager.records if r.initialized and r.is_volume_provider and r.plugin_id]
         routes = []
         for route in manager.input_routes:
@@ -1269,8 +1333,12 @@ class MonitorVolumeApp:
             input_name = next((v["label"] for v in inputs if v["value"] == route.input_id), route.input_id)
             output_name = next((v["label"] for v in outputs if v["value"] == route.provider_id), route.provider_id)
             type_options = [{"value": value, "label": label} for value, label in ROUTE_TYPE_LABELS.items()]
-            route_fields = [{"key": "name", "type": "text", "label": "Route name", "required": True}, {"key": "route_type", "type": "select", "label": "Type", "required": True, "options": type_options}, {"key": "input_id", "type": "select", "label": "Input", "required": True, "options": inputs}, {"key": "provider_id", "type": "select", "label": "Output", "required": True, "options": outputs}]
+            route_fields = [{"key": "name", "type": "text", "label": "Route name", "required": True}, {"key": "route_type", "type": "select", "label": "Type", "required": True, "options": type_options}, {"key": "input_id", "type": "select", "label": "Input", "required": False, "options": inputs}, {"key": "provider_id", "type": "select", "label": "Output", "required": True, "options": outputs}]
             route_values: dict[str, object] = {"name": route.name, "route_type": route.route_type, "input_id": route.input_id, "provider_id": route.provider_id}
+            route_fields.extend(self._route_mqtt_fields(route.mqtt_sync, route.audio_level_source))
+            sync = route.mqtt_sync or {}
+            route_values.update(mqtt_enabled=route.mqtt_sync is not None, mqtt_profile_id=sync.get('profile_id', ''),
+                mqtt_ha_name=sync.get('ha_name', route.name), mqtt_ha_id=sync.get('ha_id', ''), mqtt_max_value=sync.get('max_value', 100), mqtt_audio_level_source=route.audio_level_source)
             route_actions: list[dict[str, object]] = []
             for endpoint in ("input", "output"):
                 try: document = manager.get_route_ui(route.route_id, endpoint)
@@ -1282,7 +1350,7 @@ class MonitorVolumeApp:
                     route_fields.append({"key": key, "type": type_map.get(str(field["type"]), field["type"]), "label": f"{endpoint.title()}: {field['label']}", "required": field.get("required", False), "min": field.get("minimum"), "max": field.get("maximum"), "options": field.get("options", [])})
                     if not field.get("write_only"): route_values[key] = field.get("value")
                 route_actions.extend({"endpoint": endpoint, "id": action["id"], "label": action["label"]} for action in document["actions"] if isinstance(action, dict) and action.get("kind") == "action")
-            routes.append({"id": route.route_id, "name": route.name, "description": ROUTE_TYPE_LABELS[route.route_type], "input": {"name": input_name, "summary": ""}, "output": {"name": output_name, "summary": ""}, "summary": f"{status.confirmed_volume}%" if status and status.confirmed_volume is not None else (status.reason if status else "Checking"), "enabled": bool(status and status.confirmed_volume is not None), "values": route_values, "endpoint_actions": route_actions, "form": {"method": "route.save", "fields": route_fields}})
+            routes.append({"id": route.route_id, "name": route.name, "description": ROUTE_TYPE_LABELS[route.route_type], "input": {"name": input_name, "summary": ""}, "output": {"name": output_name, "summary": ""}, "summary": f"{status.confirmed_volume}%" if status and status.confirmed_volume is not None else (status.reason if status else "Checking"), "enabled": bool(status and status.confirmed_volume is not None), "audio_level": manager.route_audio_level(route.route_id), "values": route_values, "endpoint_actions": route_actions, "form": {"method": "route.save", "fields": route_fields}})
         integrations = []
         avr_plugin_ids = {"denon-marantz-volume", "onkyo-volume", "pioneer-elite-volume", "sony-volume", "yamaha-volume"}
         for record in manager.records:
@@ -1383,8 +1451,7 @@ class MonitorVolumeApp:
                     fields.append({"key": field["id"], "type": type_map.get(str(field["type"]), field["type"]), "label": field["label"], "required": field.get("required", False), "options": field.get("options", [])})
                     if not field.get("write_only"): values[str(field["id"])] = field.get("value")
             renderers.append({"id": record.plugin_id, "name": record.name, "description": record.display_status, "selected": record.plugin_id == manager._active_overlay_plugin_id, "values": values, "ui_actions": document["actions"] if document else [], "form": {"method": "action.save", "fields": fields} if fields else None})
-        diagnostic_text = read_log_contents()
-        if len(diagnostic_text) > 12000: diagnostic_text = diagnostic_text[-12000:]
+        diagnostic_text = self._web_diagnostic_text()
         recent_archives = [{"name": path.stem, "path": str(path)} for path in recent_configurations()]
         signal_form = {"method": "signal.save", "fields": signal_form_fields}
         def mqtt_profile_entity(profile_id: str | None) -> dict[str, object]:
@@ -1442,7 +1509,8 @@ class MonitorVolumeApp:
             if sys.platform == "darwin"
             else "Launch quietly in the notification area when you sign in."
         )
-        snapshot = {"presentation": {"visible": self._presentation_requested_visible}, "application": {"name": "FenSoundSwitch", "version": APP_VERSION}, "routes": routes, "signals": signals, "integrations": integrations, "mqtt_profiles": mqtt_profiles, "avr_profiles": avr_profiles, "avr_profile_form": avr_profile_form, "appearance": {"renderers": renderers}, "settings": {"start_with_windows": bool(self.start_with_windows_var.get()), "startup_label": startup_label, "startup_description": startup_description, "ui_language": self.ui_language_preference, "resolved_ui_language": self.ui_language, "language_options": [{"value": "auto", "label": "Automatic (Windows language)"}, {"value": "en", "label": "English"}, {"value": "de", "label": "Deutsch"}, {"value": "es", "label": "Español"}, {"value": "fr", "label": "Français"}, {"value": "it", "label": "Italiano"}], "configuration_directory": str(configuration_directory()), "recent_configurations": recent_archives}, "diagnostics": {"status": "Ready", "summary": self.status_var.get(), "text": diagnostic_text}, "forms": {"route": {"method": "route.save", "fields": [{"key": "name", "type": "text", "label": "Route name", "required": True}, {"key": "route_type", "type": "select", "label": "Type", "required": True, "default": "other", "options": [{"value": value, "label": label} for value, label in ROUTE_TYPE_LABELS.items()]}, {"key": "input_id", "type": "select", "label": "Input", "required": True, "options": inputs}, {"key": "provider_id", "type": "select", "label": "Output", "required": True, "options": outputs}]}, "signal": signal_form, "mqtt_profile": mqtt_profile_form}}
+        snapshot = {"presentation": {"visible": self._presentation_requested_visible}, "application": {"name": "FenSoundSwitch", "version": APP_VERSION}, "routes": routes, "signals": signals, "integrations": integrations, "mqtt_profiles": mqtt_profiles, "avr_profiles": avr_profiles, "avr_profile_form": avr_profile_form, "appearance": {"renderers": renderers}, "settings": {"start_with_windows": bool(self.start_with_windows_var.get()), "startup_label": startup_label, "startup_description": startup_description, "ui_language": self.ui_language_preference, "resolved_ui_language": self.ui_language, "language_options": [{"value": "auto", "label": "Automatic (Windows language)"}, {"value": "en", "label": "English"}, {"value": "de", "label": "Deutsch"}, {"value": "es", "label": "Español"}, {"value": "fr", "label": "Français"}, {"value": "it", "label": "Italiano"}], "configuration_directory": str(configuration_directory()), "recent_configurations": recent_archives}, "diagnostics": {"status": "Ready", "summary": self.status_var.get(), "text": diagnostic_text}, "forms": {"route": {"method": "route.save", "fields": [{"key": "name", "type": "text", "label": "Route name", "required": True}, {"key": "route_type", "type": "select", "label": "Type", "required": True, "default": "other", "options": [{"value": value, "label": label} for value, label in ROUTE_TYPE_LABELS.items()]}, {"key": "input_id", "type": "select", "label": "Input", "required": False, "options": inputs}, {"key": "provider_id", "type": "select", "label": "Output", "required": True, "options": outputs}]}, "signal": signal_form, "mqtt_profile": mqtt_profile_form}}
+        snapshot["forms"]["route"]["fields"].extend(self._route_mqtt_fields())
         snapshot["application"]["update"] = self._update_snapshot()
         return PresentationSnapshot(self._presentation_revision, snapshot)
 
@@ -1475,6 +1543,8 @@ class MonitorVolumeApp:
             return {"accepted": True}
         manager = self._plugin_manager
         response: dict[str, object] | None = None
+        if action == "route.audio-sources":
+            return self._web_audio_level_sources(arguments.get("refresh") is True)
         if action == "route.endpoint-form":
             endpoint = arguments.get("endpoint")
             plugin_id = arguments.get("plugin_id")
@@ -1502,21 +1572,34 @@ class MonitorVolumeApp:
             if isinstance(route_id, str):
                 existing = next((route for route in manager.input_routes if route.route_id == route_id), None)
                 if existing is None: raise ValueError("The route no longer exists.")
-                input_parameters = existing.input.parameters if values.get("input_id") == existing.input_id else {}
-                output_parameters = existing.output.parameters if values.get("provider_id") == existing.provider_id else {}
-                for endpoint in ("input", "output"):
-                    if endpoint == "input" and values.get("input_id") != existing.input_id: continue
-                    if endpoint == "output" and values.get("provider_id") != existing.provider_id: continue
-                    document = manager.get_route_ui(route_id, endpoint)
-                    if document is None: continue
-                    submit = next((item for item in document["actions"] if isinstance(item, dict) and item.get("kind") == "submit"), None)
-                    if submit is None: continue
-                    submitted = {str(field["id"]): values.get(f"{endpoint}__{field['id']}") for field in document["fields"] if isinstance(field, dict)}
-                    result = manager.invoke_route_ui_action(route_id, endpoint, str(submit["id"]), submitted)
-                    if result.get("status") == "save":
-                        if endpoint == "input": input_parameters = dict(result["values"])
-                        else: output_parameters = dict(result["values"])
-                ok = manager.update_route(route_id, str(values.get("input_id", "")), str(values.get("provider_id", "")), str(values.get("name", "")), input_parameters, output_parameters, str(values.get("route_type", "other")))
+                if 'input_parameters' in values or 'output_parameters' in values:
+                    input_values, output_values = values.get('input_parameters'), values.get('output_parameters')
+                    if not isinstance(input_values, dict) or not isinstance(output_values, dict):
+                        raise UserActionError('Route configuration is invalid.')
+                    input_parameters = manager.validate_new_route_endpoint(str(values.get('input_id', '')), 'input', input_values)
+                    output_parameters = manager.validate_new_route_endpoint(str(values.get('provider_id', '')), 'output', output_values)
+                else:
+                    input_parameters = existing.input.parameters if values.get("input_id") == existing.input_id else {}
+                    output_parameters = existing.output.parameters if values.get("provider_id") == existing.provider_id else {}
+                    if values.get('input_id') != existing.input_id:
+                        input_id = str(values.get('input_id', ''))
+                        if input_id == 'mqtt':
+                            raise UserActionError("The selected route input is unavailable.")
+                        submitted_input = {key[7:]: value for key, value in values.items() if key.startswith('input__')}
+                        input_parameters = manager.validate_new_route_endpoint(input_id, 'input', submitted_input) if input_id else {}
+                    for endpoint in ("input", "output"):
+                        if endpoint == "input" and values.get("input_id") != existing.input_id: continue
+                        if endpoint == "output" and values.get("provider_id") != existing.provider_id: continue
+                        document = manager.get_route_ui(route_id, endpoint)
+                        if document is None: continue
+                        submit = next((item for item in document["actions"] if isinstance(item, dict) and item.get("kind") == "submit"), None)
+                        if submit is None: continue
+                        submitted = {str(field["id"]): values.get(f"{endpoint}__{field['id']}") for field in document["fields"] if isinstance(field, dict)}
+                        result = manager.invoke_route_ui_action(route_id, endpoint, str(submit["id"]), submitted)
+                        if result.get("status") == "save":
+                            if endpoint == "input": input_parameters = dict(result["values"])
+                            else: output_parameters = dict(result["values"])
+                ok = manager.update_route(route_id, str(values.get("input_id", "")), str(values.get("provider_id", "")), str(values.get("name", "")), input_parameters, output_parameters, str(values.get("route_type", "other")), mqtt_sync=self._route_mqtt_parameters(values, existing), audio_level_source=values.get('mqtt_audio_level_source', existing.audio_level_source))
             else:
                 input_id = str(values.get("input_id", ""))
                 provider_id = str(values.get("provider_id", ""))
@@ -1524,7 +1607,7 @@ class MonitorVolumeApp:
                     (record for record in manager.records if record.input_id == input_id),
                     None,
                 )
-                if input_record is None or not input_record.initialized:
+                if input_id and (input_id == "mqtt" or input_record is None or not input_record.initialized):
                     raise UserActionError("The selected route input is unavailable.")
                 provider_record = next(
                     (record for record in manager.records if record.plugin_id == provider_id),
@@ -1545,7 +1628,7 @@ class MonitorVolumeApp:
                     raise UserActionError("Route configuration is invalid.")
                 input_parameters = manager.validate_new_route_endpoint(input_id, "input", input_parameters)
                 output_parameters = manager.validate_new_route_endpoint(provider_id, "output", output_parameters)
-                ok = manager.add_route(input_id, provider_id, name or None, input_parameters, output_parameters, str(values.get("route_type", "other")))
+                ok = manager.add_route(input_id, provider_id, name or None, input_parameters, output_parameters, str(values.get("route_type", "other")), mqtt_sync=self._route_mqtt_parameters(values), audio_level_source=values.get('mqtt_audio_level_source', 'auto'))
                 if ok:
                     created_route = next(
                         (route for route in manager.input_routes if route.route_id not in route_ids_before),
@@ -1947,6 +2030,16 @@ class MonitorVolumeApp:
 
     def _routes_changed(self) -> None:
         """Rebuild readiness from route instances; never fall back to legacy state."""
+        for name in ('_route_input_queue', '_route_volume_queue', '_route_mute_queue', '_route_set_mute_queue', '_route_key_queue', '_route_mqtt_command_queue'):
+            pending = getattr(self, name, None)
+            if pending is not None:
+                while True:
+                    try:
+                        pending.get_nowait()
+                    except queue.Empty:
+                        break
+        getattr(self, '_pending_route_volumes', {}).clear()
+        getattr(self, '_pending_route_deltas', {}).clear()
         self._ensure_relevant_volume_statuses()
         self._ready_route_ids.clear()
         self._hotkeys_ready = False
@@ -1979,6 +2072,41 @@ class MonitorVolumeApp:
                 delta,
             )
             self._route_key_queue.put((route_id, delta, pressed))
+
+    def _queue_route_set_mute(self, route_id: str, muted: bool) -> None:
+        if not self._closing and isinstance(route_id, str) and type(muted) is bool:
+            self._route_set_mute_queue.put((route_id, muted))
+
+    def _queue_route_mqtt_command(self, route_id: str, kind: str, value: object, maximum: int) -> None:
+        if self._closing or not isinstance(route_id, str) or type(maximum) is not int or not 1 <= maximum <= 100:
+            return
+        valid = ((kind == 'volume' and type(value) is int and 0 <= value <= maximum)
+                 or (kind == 'delta' and type(value) is int and value in (-1, 1))
+                 or (kind == 'mute' and type(value) is bool))
+        if valid:
+            try:
+                self._route_mqtt_command_queue.put_nowait((route_id, kind, value, maximum))
+                LOGGER.info('MQTT command queued: route=%s kind=%s value=%s maximum=%d depth=%d.',
+                            route_id, kind, value, maximum, self._route_mqtt_command_queue.qsize())
+            except queue.Full:
+                LOGGER.warning('MQTT route command queue is full; command ignored.')
+
+    def _drain_route_mqtt_command(self) -> None:
+        pending = getattr(self, '_route_mqtt_command_queue', None)
+        if pending is None or self._busy or self._closing:
+            return
+        try:
+            route_id, kind, value, maximum = pending.get_nowait()
+        except queue.Empty:
+            return
+        LOGGER.info('MQTT command dispatching: route=%s kind=%s value=%s maximum=%d remaining=%d.',
+                    route_id, kind, value, maximum, pending.qsize())
+        if kind == 'mute':
+            self._route_toggle_mute((route_id,), target=value)
+        elif kind == 'volume':
+            self._route_volume_delta((route_id,), 0, absolute_target=value, present=False)
+        else:
+            self._route_volume_delta((route_id,), value, present=False, maximum=maximum)
 
     def _queue_route_mute(self, route_id: str | None) -> None:
         if not self._closing and (route_id is None or isinstance(route_id, str)):
@@ -2160,6 +2288,15 @@ class MonitorVolumeApp:
                         break
                     pending_volumes[route_id] = volume
                     self._present_route_volume_intent((route_id,), absolute_target=volume)
+            self._drain_route_mqtt_command()
+            set_mute_queue = getattr(self, "_route_set_mute_queue", None)
+            if set_mute_queue is not None and not self._busy:
+                try:
+                    route_id, muted = set_mute_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    self._route_toggle_mute((route_id,), target=muted)
             route_mute_queue = getattr(self, "_route_mute_queue", None)
             if route_mute_queue is not None and not self._busy:
                 try:
@@ -2619,6 +2756,7 @@ class MonitorVolumeApp:
             for status_id, status in self._volume_statuses.items()
             if status_id in relevant
         }
+        manager.publish_route_state(provider_id, volume=confirmed_volume, available=confirmed_volume is not None and reason is None and self._display_listener_available())
         manager.refresh_routes_panel()
 
     def _ensure_relevant_volume_statuses(self) -> None:
@@ -2749,13 +2887,18 @@ class MonitorVolumeApp:
             self._control_unavailable_reason = "Configure a Windows volume-key route."
             self._set_status(self._control_unavailable_reason)
             return
+        for route, _provider in routes:
+            manager.publish_route_state(route.route_id, available=False)
         generation = self._current_topology_generation()
         self._set_busy(True, "Checking configured routes...")
+        LOGGER.info('Route refresh starting: routes=%d generation=%s automatic=%s.', len(routes), generation, automatic)
         operation_id = self._begin_ddc_operation("Route status refresh")
 
         def runner() -> None:
             results: list[tuple[str, Any, int | None, str | None]] = []
+            mute_states: dict[str, bool] = {}
             for route, provider in routes:
+                LOGGER.info('Route probe starting: route=%s provider=%s.', route.route_id, type(provider).__name__)
                 try:
                     activate = getattr(provider, "activate_volume_provider", None)
                     if callable(activate):
@@ -2764,17 +2907,26 @@ class MonitorVolumeApp:
                     if not ready:
                         raise RuntimeError(reason or "Provider is unavailable")
                     results.append((route.route_id, provider, clamp(int(provider.read_volume()), 0, 100), None))
+                    if getattr(route, 'mqtt_sync', None) is not None and callable(getattr(provider, 'read_mute', None)):
+                        try:
+                            muted = provider.read_mute()
+                            if type(muted) is bool:
+                                mute_states[route.route_id] = muted
+                        except Exception as exc:
+                            LOGGER.warning('Route mute read unavailable: route=%s error=%s.', route.route_id, type(exc).__name__)
                 except Exception as exc:
+                    LOGGER.warning('Route probe failed: route=%s error=%s.', route.route_id, type(exc).__name__)
                     results.append((route.route_id, provider, None, self._format_error(exc)))
             self._post_to_ui(
                 lambda values=tuple(results), token=generation, operation=operation_id:
-                self._finish_configured_route_refresh(values, token, operation)
+                self._finish_configured_route_refresh(values, token, operation, mute_states)
             )
 
         threading.Thread(target=runner, name="routed-volume-refresh", daemon=True).start()
 
     def _finish_configured_route_refresh(
-        self, results: tuple[tuple[str, Any, int | None, str | None], ...], generation: int, operation_id: int
+        self, results: tuple[tuple[str, Any, int | None, str | None], ...], generation: int, operation_id: int,
+        mute_states: Mapping[str, bool] | None = None,
     ) -> None:
         if self._closing or not self._accept_ddc_completion(operation_id):
             return
@@ -2785,7 +2937,11 @@ class MonitorVolumeApp:
         manager = self._plugin_manager
         self._ready_route_ids = {route_id for route_id, _provider, volume, reason in results if volume is not None and reason is None}
         for route_id, provider, volume, reason in results:
+            LOGGER.info('Route probe completed: route=%s ready=%s volume=%s mute_known=%s.',
+                        route_id, reason is None and volume is not None, volume, bool(mute_states and route_id in mute_states))
             self._publish_volume_status(provider, volume, reason)
+            if mute_states and route_id in mute_states and reason is None and manager.volume_provider_id(provider) == route_id and self._display_listener_available():
+                manager.publish_route_state(route_id, muted=mute_states[route_id], available=True)
         if self._display_listener_available():
             self._topology_valid.set()
         self._hotkeys_ready = bool(self._ready_route_ids and self._topology_valid.is_set())
@@ -2846,6 +3002,7 @@ class MonitorVolumeApp:
         operation_id = self._ddc_operation_sequence
         self._active_ddc_operation_id = operation_id
         self._active_ddc_operation_kind = kind
+        LOGGER.info('Worker slot acquired: operation=%s kind=%s watchdog_ms=%d.', operation_id, kind, self.DDC_OPERATION_TIMEOUT_MS)
         self._ddc_operation_timed_out = False
         self._ddc_timeout_after_id = self.root.after(
             self.DDC_OPERATION_TIMEOUT_MS,
@@ -2859,9 +3016,11 @@ class MonitorVolumeApp:
         if operation_id is None:
             return True
         if operation_id != self._active_ddc_operation_id:
+            LOGGER.info('Worker completion ignored: operation=%s active_operation=%s.', operation_id, self._active_ddc_operation_id)
             return False
 
         timed_out = self._ddc_operation_timed_out
+        LOGGER.info('Worker slot returned: operation=%s kind=%s timed_out=%s.', operation_id, self._active_ddc_operation_kind, timed_out)
         if self._ddc_timeout_after_id is not None:
             try:
                 self.root.after_cancel(self._ddc_timeout_after_id)
@@ -2873,6 +3032,7 @@ class MonitorVolumeApp:
         self._ddc_operation_timed_out = False
 
         if timed_out:
+            LOGGER.warning('Late worker completion discarded after timeout: operation=%s.', operation_id)
             self._finish_timed_out_ddc_operation()
             return False
         return True
@@ -2885,6 +3045,10 @@ class MonitorVolumeApp:
         LOGGER.error("%s operation exceeded the watchdog deadline.", operation_kind)
         self._ddc_timeout_after_id = None
         self._ddc_operation_timed_out = True
+        manager = getattr(self, '_plugin_manager', None)
+        if manager is not None:
+            for route_id in manager.relevant_volume_provider_ids():
+                manager.publish_route_state(route_id, available=False)
         self._invalidate_topology_generation()
         self._cancel_route_repeats()
         self._hotkeys_ready = False
@@ -3293,7 +3457,7 @@ class MonitorVolumeApp:
         route_ids = tuple(route.route_id for route, _provider in (manager.volume_providers_for_input(self.WINDOWS_VOLUME_INPUT_ID) if manager else ()))
         self._route_toggle_mute(route_ids)
 
-    def _route_toggle_mute(self, route_ids: tuple[str, ...]) -> None:
+    def _route_toggle_mute(self, route_ids: tuple[str, ...], *, target: bool | None = None) -> None:
         manager = self._plugin_manager
         available = manager.relevant_volume_providers() if manager else ()
         routes = tuple(
@@ -3301,17 +3465,21 @@ class MonitorVolumeApp:
             if route.route_id in route_ids
             and route.route_id in self._ready_route_ids
             and getattr(provider, "supports_native_mute", False) is True
-            and callable(getattr(provider, "toggle_mute", None))
+            and callable(getattr(provider, "toggle_mute" if target is None else "set_mute", None))
         )
         if not routes:
+            LOGGER.warning('Route mute skipped: requested_routes=%s no ready mute-capable output.', route_ids)
             self._set_status("Native mute is unavailable for this route.")
             return
         if self._closing or not self._display_listener_available() or not self._topology_valid.is_set() or self._busy:
+            LOGGER.info('Route mute blocked: routes=%s closing=%s listener=%s topology=%s busy=%s.',
+                        route_ids, self._closing, self._display_listener_available(), self._topology_valid.is_set(), self._busy)
             return
         generation = self._current_topology_generation()
         self._volume_write_inflight = True
         self._set_busy(True, "Toggling routed mute...")
         operation_id = self._begin_ddc_operation("Routed mute toggle")
+        LOGGER.info('Route mute starting: operation=%s routes=%s target=%s.', operation_id, route_ids, target if target is not None else 'toggle')
 
         def runner() -> None:
             results = []
@@ -3320,17 +3488,18 @@ class MonitorVolumeApp:
                     ready, reason = provider.is_volume_provider_available()
                     if not ready:
                         raise RuntimeError(reason or "Provider is unavailable")
-                    muted = provider.toggle_mute()
-                    if not isinstance(muted, bool):
+                    muted = provider.toggle_mute() if target is None else provider.set_mute(target)
+                    if not isinstance(muted, bool) or (target is not None and muted is not target):
                         raise RuntimeError("Provider returned an invalid mute state")
                     results.append((route.route_id, muted, None))
                 except Exception as exc:
+                    LOGGER.warning('Route mute failed: operation=%s route=%s error=%s.', operation_id, route.route_id, type(exc).__name__)
                     results.append((route.route_id, None, self._format_error(exc)))
-            self._post_to_ui(lambda values=tuple(results), token=generation, operation=operation_id: self._finish_routed_mute(values, token, operation))
+            self._post_to_ui(lambda values=tuple(results), token=generation, operation=operation_id: self._finish_routed_mute(values, token, operation, providers={route.route_id: provider for route, provider in routes}))
 
         threading.Thread(target=runner, name="routed-mute-toggle", daemon=True).start()
 
-    def _finish_routed_mute(self, results: tuple[tuple[str, bool | None, str | None], ...], generation: int, operation_id: int) -> None:
+    def _finish_routed_mute(self, results: tuple[tuple[str, bool | None, str | None], ...], generation: int, operation_id: int, *, providers: Mapping[str, Any] | None = None) -> None:
         if self._closing or not self._accept_ddc_completion(operation_id):
             return
         pending_target = self._pending_target_volume
@@ -3342,6 +3511,11 @@ class MonitorVolumeApp:
             self._apply_control_state()
             return
         manager = self._plugin_manager
+        if providers is not None:
+            results = tuple(item for item in results if manager.volume_provider_id(providers[item[0]]) == item[0])
+        for route_id, muted, reason in results:
+            LOGGER.info('Route mute completed: operation=%s route=%s confirmed=%s muted=%s.', operation_id, route_id, reason is None, muted)
+            manager.publish_route_state(route_id, muted=muted, available=reason is None)
         failures = [f"{manager.route_name(route_id) or 'Route'}: {reason}" for route_id, _muted, reason in results if reason]
         changed = [(manager.route_name(route_id) or "Route", muted) for route_id, muted, reason in results if reason is None and muted is not None]
         summary = "; ".join(f"{name}: {'Muted' if muted else 'Unmuted'}" for name, muted in changed)
@@ -3360,6 +3534,7 @@ class MonitorVolumeApp:
         absolute_target: int | None = None,
         *,
         present: bool = True,
+        maximum: int | None = None,
     ) -> None:
         """Apply one host input to every configured output on the sole worker slot."""
         if present and not reconcile:
@@ -3386,6 +3561,8 @@ class MonitorVolumeApp:
             or not self._topology_valid.is_set()
             or self._busy
         ):
+            LOGGER.info('Route volume skipped: routes=%s resolved=%d closing=%s listener=%s topology=%s busy=%s.',
+                        route_ids, len(routes), self._closing, self._display_listener_available(), self._topology_valid.is_set(), self._busy)
             self._cancel_route_repeats(set(route_ids))
             return
         generation = self._current_topology_generation()
@@ -3397,6 +3574,8 @@ class MonitorVolumeApp:
         self._volume_write_inflight = True
         self._set_busy(True, "Applying routed volume change...")
         operation_id = self._begin_ddc_operation("Routed volume change")
+        LOGGER.info('Route volume starting: operation=%s routes=%s delta=%s target=%s maximum=%s reconcile=%s.',
+                    operation_id, route_ids, delta, absolute_target, maximum, reconcile)
         presented_targets = getattr(self, "_route_presentation_targets", {})
         queued_targets = {
             route.route_id: presented_targets[route.route_id]
@@ -3423,11 +3602,16 @@ class MonitorVolumeApp:
                         else clamp(int(provider.read_volume()), 0, 100)
                     )
                     target = clamp(absolute_target, 0, 100) if absolute_target is not None else clamp(current + delta, 0, 100)
+                    if maximum is not None and delta > 0:
+                        target = max(current, min(target, maximum))
                     requested_targets[route.route_id] = target
+                    LOGGER.info('Route volume target resolved: operation=%s route=%s baseline=%d target=%d optimistic=%s.',
+                                operation_id, route.route_id, current, target, optimistic is not None)
                     # Do not send redundant physical writes at the volume bounds.
                     # Some DDC implementations reject an otherwise harmless set.
                     if target == current:
-                        results.append((route.route_id, provider, current, None, None))
+                        confirmed = clamp(int(provider.read_volume()), 0, 100) if optimistic is not None else current
+                        results.append((route.route_id, provider, confirmed, None, None))
                     elif route.route_id in held_routes and supports_fast_write and callable(fast_write):
                         fast_write(target)
                         results.append((route.route_id, provider, None, None, target))

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import json
 import os
 import socket
@@ -250,9 +252,11 @@ class DenonMarantzVolumePlugin(AvrFeaturePlugin):
             return False, "Configure a Denon/Marantz AVR in Integrations."
         return True, None
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return
 
@@ -277,20 +281,39 @@ class DenonMarantzVolumePlugin(AvrFeaturePlugin):
         else:
             raise ValueError("That AVR feature is unavailable.")
 
+    @logged_operation
     def read_volume(self) -> int:
         with self._lock:
             return GENERAL_MAIN_ZONE_PROFILE.to_percent(self._request_volume_locked(b"MV?\r"))
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         command = _encode_main_zone_volume(GENERAL_MAIN_ZONE_PROFILE.from_percent(target_volume)) + b"\r"
         with self._lock:
             return GENERAL_MAIN_ZONE_PROFILE.to_percent(self._request_volume_locked(command))
 
+    @logged_operation
     def write_volume_fast(self, target_volume: int) -> None:
         command = _encode_main_zone_volume(GENERAL_MAIN_ZONE_PROFILE.from_percent(target_volume)) + b"\r"
         with self._lock:
             self._send_unconfirmed_locked(command)
 
+    @logged_operation
+    def read_mute(self) -> bool:
+        with self._lock:
+            return self._request_mute_locked(b"MU?\r")
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        if type(muted) is not bool:
+            raise ValueError("Mute state must be boolean.")
+        with self._lock:
+            confirmed = self._request_mute_locked(b"MUON\r" if muted else b"MUOFF\r")
+            if confirmed is not muted:
+                raise RuntimeError("The receiver did not confirm its mute state.")
+            return confirmed
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         with self._lock:
             muted = self._request_mute_locked(b"MU?\r")

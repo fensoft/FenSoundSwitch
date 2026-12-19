@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import subprocess
 import sys
 import os
@@ -90,6 +92,7 @@ def is_start_with_windows_enabled() -> bool:
     return True
 
 
+@logged_operation
 def set_start_with_windows(enabled: bool) -> None:
     if sys.platform == "darwin" and winreg is None:
         _set_start_with_macos(enabled)

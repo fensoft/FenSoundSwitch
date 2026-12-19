@@ -1,6 +1,8 @@
 """Windows Bluetooth device discovery for Bluetooth-backed audio routes."""
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import base64
 import json
 import subprocess
@@ -20,6 +22,7 @@ def normalized_device_name(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+@logged_operation
 def enumerate_bluetooth_devices() -> list[BluetoothDevice]:
     command = (
         "$devices = @(Get-PnpDevice -Class Bluetooth); "
@@ -61,6 +64,7 @@ def enumerate_bluetooth_devices() -> list[BluetoothDevice]:
     return devices
 
 
+@logged_operation
 def resolve_bluetooth_audio_endpoint(device_name: str) -> core_audio.RenderEndpoint:
     normalized_name = normalized_device_name(device_name)
     if not normalized_name:

@@ -379,7 +379,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.load_ui_language(), "it")
         self.assertEqual(settings.load_selected_monitor_key(), selection)
         self.assertEqual(settings.load_change_speed(), "medium")
-        self.assertEqual(json.loads(self.settings_path.read_text(encoding="utf-8"))["schema_version"], 12)
+        self.assertEqual(json.loads(self.settings_path.read_text(encoding="utf-8"))["schema_version"], settings.SCHEMA_VERSION)
 
     def test_active_volume_provider_round_trip_preserves_legacy_selection(self) -> None:
         self.write_json({"schema_version": 2, "selected_monitor": {"description": "Monitor", "identity": {"device_path": "path"}}})
@@ -487,7 +487,7 @@ class SettingsTests(unittest.TestCase):
         self.write_json({"schema_version": 4, "input_routes": {"ok": "provider", "bad": "", 1: "provider"}})
         self.assertEqual(settings.load_input_routes()[0].input_id, "ok")
         with self.assertRaises(ValueError):
-            settings.save_input_routes([settings.VolumeRoute("route-test", "Test", settings.RouteEndpoint("", {}), settings.RouteEndpoint("provider", {}))])
+            settings.save_input_routes([settings.VolumeRoute("route-test", "Test", settings.RouteEndpoint("", {"invalid": True}), settings.RouteEndpoint("provider", {}))])
 
     def test_schema_v6_routes_receive_deterministic_names_and_preserve_settings(self) -> None:
         self.write_json({"schema_version": 6, "change_speed": "fast", "unrelated": {"keep": True}, "volume_routes": [{"route_id": "route-test", "input": {"plugin_id": "windows-volume-keys", "parameters": {}}, "output": {"plugin_id": "onkyo-volume", "parameters": {}}}]})

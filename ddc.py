@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import get_logger, logged_operation
+
 from dataclasses import dataclass
 from enum import Enum
 import threading
@@ -19,6 +21,7 @@ else:
     IMPORT_ERROR = None
 
 _OPERATION_LOCK = threading.Lock()
+LOGGER = get_logger(__name__)
 
 from native_platform import WindowsDdcMonitor, WindowsMonitorIdentity, enumerate_windows_ddc_monitors, enumerate_windows_monitor_identities
 
@@ -212,6 +215,7 @@ def _windows_display_number(identity: WindowsMonitorIdentity | None) -> int | No
     return int(suffix) if suffix.isdigit() and int(suffix) > 0 else None
 
 
+@logged_operation
 def enumerate_monitors() -> list[MonitorRef]:
     if IMPORT_ERROR is not None:
         raise DDCError(
@@ -257,7 +261,18 @@ def enumerate_monitors() -> list[MonitorRef]:
     return monitor_refs
 
 
+@logged_operation
 def match_selected_monitor(
+    monitors: list[MonitorRef],
+    selected: SavedMonitorSelection | None,
+) -> SelectionMatch:
+    result = _match_selected_monitor(monitors, selected)
+    LOGGER.info('DDC selection match: monitors=%d selected=%s status=%s index=%s.',
+                len(monitors), selected is not None, result.status.value, result.index)
+    return result
+
+
+def _match_selected_monitor(
     monitors: list[MonitorRef],
     selected: SavedMonitorSelection | None,
 ) -> SelectionMatch:
@@ -328,26 +343,35 @@ def match_selected_monitor(
     return SelectionMatch(SelectionMatchStatus.MISSING)
 
 
+@logged_operation
 def read_monitor_volume(monitor_ref: MonitorRef) -> int:
     try:
         with _OPERATION_LOCK:
             with monitor_ref.monitor:
-                return clamp(monitor_ref.monitor.get_volume(), 0, 100)
+                confirmed = clamp(monitor_ref.monitor.get_volume(), 0, 100)
+                LOGGER.info('DDC volume read: display=%s confirmed=%d.', monitor_ref.index, confirmed)
+                return confirmed
     except VCPError as exc:
         raise DDCError(f"Failed to read volume from {monitor_ref.description}: {exc}") from exc
 
 
+@logged_operation
 def set_monitor_volume(monitor_ref: MonitorRef, target_volume: int) -> int:
+    LOGGER.info('DDC volume write requested: display=%s target=%d.', monitor_ref.index, clamp(target_volume, 0, 100))
     try:
         with _OPERATION_LOCK:
             with monitor_ref.monitor:
                 monitor_ref.monitor.set_volume(clamp(target_volume, 0, 100))
-                return clamp(monitor_ref.monitor.get_volume(), 0, 100)
+                confirmed = clamp(monitor_ref.monitor.get_volume(), 0, 100)
+                LOGGER.info('DDC volume write confirmed: display=%s value=%d.', monitor_ref.index, confirmed)
+                return confirmed
     except VCPError as exc:
         raise DDCError(f"Failed to set volume on {monitor_ref.description}: {exc}") from exc
 
 
+@logged_operation
 def change_monitor_volume(monitor_ref: MonitorRef, delta: int) -> int:
+    LOGGER.info('DDC volume adjustment requested: display=%s delta=%s.', monitor_ref.index, delta)
     try:
         with _OPERATION_LOCK:
             with monitor_ref.monitor:
@@ -378,6 +402,7 @@ def _normalize_monitor_inputs(capabilities: object) -> tuple[MonitorInput, ...]:
     return tuple(inputs)
 
 
+@logged_operation
 def enumerate_monitor_inputs(monitor_ref: MonitorRef) -> tuple[MonitorInput, ...]:
     try:
         with _OPERATION_LOCK:
@@ -385,12 +410,15 @@ def enumerate_monitor_inputs(monitor_ref: MonitorRef) -> tuple[MonitorInput, ...
                 capabilities = monitor_ref.monitor.get_vcp_capabilities()
     except (VCPError, OSError, ValueError) as exc:
         raise DDCError(f"Failed to read inputs from {monitor_ref.description}: {exc}") from exc
-    return _normalize_monitor_inputs(capabilities)
+    inputs = _normalize_monitor_inputs(capabilities)
+    LOGGER.info('DDC input discovery completed: display=%s input_ids=%s.', monitor_ref.index, tuple(item.value for item in inputs))
+    return inputs
 
 
 def _set_monitor_input(monitor_ref: MonitorRef, target: int) -> tuple[int, bool]:
     if isinstance(target, bool) or not isinstance(target, int) or not 0 <= target <= 0xFF:
         raise ValueError("Monitor input must be an integer from 0 to 255.")
+    LOGGER.info('DDC input write requested: display=%s target=0x%02X.', monitor_ref.index, target)
     try:
         with _OPERATION_LOCK:
             with monitor_ref.monitor:
@@ -400,6 +428,7 @@ def _set_monitor_input(monitor_ref: MonitorRef, target: int) -> tuple[int, bool]
                     raise DDCError("The selected input is no longer advertised by this monitor.")
                 current = monitor_ref.monitor.get_input_source()
                 if current == target:
+                    LOGGER.info('DDC input write skipped: display=%s input already selected.', monitor_ref.index)
                     return current, False
                 monitor_ref.monitor.set_input_source(target)
                 try:
@@ -413,15 +442,19 @@ def _set_monitor_input(monitor_ref: MonitorRef, target: int) -> tuple[int, bool]
     except (VCPError, OSError, ValueError) as exc:
         raise DDCError(f"Failed to change input on {monitor_ref.description}: {exc}") from exc
     if confirmed != target:
+        LOGGER.warning('DDC input readback mismatch: display=%s requested=0x%02X.', monitor_ref.index, target)
         raise DDCError("The monitor did not confirm the selected input.")
+    LOGGER.info('DDC input write confirmed: display=%s input=0x%02X.', monitor_ref.index, confirmed)
     return confirmed, True
 
 
+@logged_operation
 def set_monitor_input(monitor_ref: MonitorRef, target: int) -> int:
     confirmed, _changed = _set_monitor_input(monitor_ref, target)
     return confirmed
 
 
+@logged_operation
 def set_monitor_input_if_needed(monitor_ref: MonitorRef, target: int) -> bool:
     _confirmed, changed = _set_monitor_input(monitor_ref, target)
     return changed

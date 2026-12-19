@@ -511,6 +511,7 @@ class WebUiAssetTests(unittest.TestCase):
     def test_assets_cover_pages_bridge_dialogs_and_accessibility_modes(self) -> None:
         html = web_ui_host.resolve_asset("index.html").read_text(encoding="utf-8")
         script = web_ui_host.resolve_asset("app.js").read_text(encoding="utf-8")
+        script += web_ui_host.resolve_asset("routes.js").read_text(encoding="utf-8")
         translations = web_ui_host.resolve_asset("i18n.js").read_text(encoding="utf-8")
         styles = web_ui_host.resolve_asset("app.css").read_text(encoding="utf-8")
 

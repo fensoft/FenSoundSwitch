@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import json
 import logging
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from plugin_api import PLUGIN_API_VERSION, PluginHostContext, SlotAction, plugin_ui_document, plugin_ui_result
+from route_audio_level import AudioLevelSampler, validate_source
 
 
 DEFAULT_PORT = 1883
@@ -131,6 +135,10 @@ def _normalize_profile(values: Mapping[str, object], *, profile_id: str | None =
 def validate_parameters(parameters: object) -> dict[str, object]:
     if not isinstance(parameters, dict):
         raise ValueError("MQTT input settings must be an object.")
+    if 'audio_level_source' in parameters:
+        source = validate_source(parameters['audio_level_source'])
+        return {**validate_parameters({key: value for key, value in parameters.items() if key != 'audio_level_source'}),
+                'audio_level_source': source}
     if "profile_id" in parameters:
         allowed = {"profile_id", "ha_name", "ha_id", "max_value"}
         if set(parameters) - allowed:
@@ -189,6 +197,11 @@ class MqttRouteInput:
     client_factory: Callable[..., Any]
     logger: logging.Logger = logging.getLogger(__name__)
     dispatch_volume: Callable[[str, int], None] = lambda _route_id, _volume: None
+    dispatch_delta: Callable[[str, int], None] = lambda _route_id, _delta: None
+    dispatch_mute: Callable[[str, bool], None] = lambda _route_id, _muted: None
+    sync_enabled: bool = False
+    supports_mute: bool = False
+    peak_reader: Callable[[], float] | None = None
 
     def __post_init__(self) -> None:
         self._client: Any | None = None
@@ -199,22 +212,93 @@ class MqttRouteInput:
         self._entity_token = f"{entity_token}_{ha_id}" if isinstance(ha_id, str) else self._token
         command_token = ha_id if isinstance(ha_id, str) else self._token
         self._command_topic = f"{self.parameters['topic_prefix']}/{command_token}/command"
+        self._base_topic = self._command_topic.rsplit('/', 1)[0]
+        self._state_lock = threading.RLock()
+        self._volume: int | None = None
+        self._muted: bool | None = None
+        self._available = False
+        self._connected = False
+        self._last_logged_state: tuple[object, ...] | None = None
+        self._level_sampler: AudioLevelSampler | None = None
+        self._level_stopping = False
+
+    def publish_audio_level(self, value: float | None) -> None:
+        with self._state_lock:
+            if not self.sync_enabled or not self._started or not self._connected or self._client is None:
+                return
+            if self._level_stopping and value is not None:
+                return
+            if value is not None:
+                self._client.publish(f'{self._base_topic}/audio_level/state', str(int(value + .5)), qos=0, retain=False)
+            self._client.publish(f'{self._base_topic}/audio_level/availability', 'online' if value is not None else 'offline', qos=1, retain=True)
+
+    def _publish_level_discovery(self, client: Any, *, remove: bool = False) -> None:
+        unique_id = f'fensoundswitch_{self._entity_token}_audio_level'
+        topic = f"{self.parameters['discovery_prefix']}/sensor/{unique_id}/config"
+        if remove or self.parameters.get('audio_level_source', 'auto') == 'off':
+            client.publish(topic, '', qos=1, retain=True)
+            return
+        payload = {'name': f"{self.parameters.get('ha_name', 'Route')} audio level (10 s peak)",
+                   'unique_id': unique_id, 'state_topic': f'{self._base_topic}/audio_level/state',
+                   'availability_topic': f'{self._base_topic}/audio_level/availability',
+                   'unit_of_measurement': '%', 'state_class': 'measurement', 'expire_after': 3,
+                   'icon': 'mdi:waveform', 'device': {'identifiers': [f'fensoundswitch_{self._entity_token}']}}
+        client.publish(topic, json.dumps(payload, separators=(',', ':')), qos=1, retain=True)
+
+    def publish_state(self, *, volume: int | None = None, muted: bool | None = None, available: bool) -> None:
+        """Publish confirmed state only; unknown mute has its own availability."""
+        with self._state_lock:
+            self._available = available
+            if not available:
+                self._volume = None
+                self._muted = None
+            else:
+                if type(volume) is int and 0 <= volume <= 100:
+                    self._volume = volume
+                if type(muted) is bool:
+                    self._muted = muted
+            client = self._client
+            state = (self._available, self._volume, self._muted, self._connected)
+            if self.sync_enabled and state != self._last_logged_state:
+                self.logger.info('MQTT state update: route=%s available=%s volume=%s muted=%s connected=%s.',
+                                 self.route_id, *state)
+                self._last_logged_state = state
+            if not self.sync_enabled or not self._started or not self._connected or client is None:
+                return
+            if self._volume is not None:
+                client.publish(f'{self._base_topic}/volume/state', str(self._volume), qos=1, retain=True)
+            if self.supports_mute:
+                if self._muted is not None:
+                    client.publish(f'{self._base_topic}/mute/state', 'ON' if self._muted else 'OFF', qos=1, retain=True)
+                client.publish(f'{self._base_topic}/mute/availability', 'online' if available and self._muted is not None else 'offline', qos=1, retain=True)
+            client.publish(f'{self._base_topic}/availability', 'online' if available and self._volume is not None else 'offline', qos=1, retain=True)
 
     def start(self) -> None:
         if self._started:
             return
+        self._level_stopping = False
         client = self.client_factory(client_id=f"fensoundswitch-{self._token}")
         username = str(self.parameters["username"])
         if username:
             client.username_pw_set(username, str(self.parameters["password"]))
         client.on_connect = self._on_connect
+        client.on_connect_fail = self._on_connect_fail
         client.on_message = self._on_message
+        if self.sync_enabled:
+            client.will_set(f'{self._base_topic}/availability', 'offline', qos=1, retain=True)
+            client.on_disconnect = self._on_disconnect
         self._client = client
         self._started = True
+        self.logger.info('MQTT connection starting: route=%s port=%s authentication=%s sync=%s mute=%s maximum=%s.',
+                         self.route_id, self.parameters['port'], bool(username), self.sync_enabled, self.supports_mute, self.parameters['max_value'])
         try:
             client.connect_async(str(self.parameters["host"]), int(self.parameters["port"]), keepalive=30)
             client.loop_start()
-        except Exception:
+            if self.sync_enabled and callable(self.peak_reader) and self.parameters.get('audio_level_source', 'auto') != 'off':
+                self._level_sampler = AudioLevelSampler(self.peak_reader, self.publish_audio_level)
+                self._level_sampler.start()
+        except Exception as exc:
+            self.logger.error('MQTT connection startup failed: route=%s error=%s.', self.route_id, type(exc).__name__)
             self._client = None
             self._started = False
             raise
@@ -226,9 +310,53 @@ class MqttRouteInput:
             self.logger.warning("MQTT route input connection refused: route=%s result=%s.", self.route_id, result_code)
             return
         client.subscribe(self._command_topic, qos=1)
+        self._connected = True
+        self.logger.info('MQTT connected: route=%s; subscribing to volume commands.', self.route_id)
         if "ha_id" not in self.parameters:
             self._clear_button_discovery(client)
         self._publish_volume_discovery(client)
+        if self.sync_enabled:
+            client.subscribe(f'{self._base_topic}/volume_delta/set', qos=1)
+            if self.supports_mute:
+                client.subscribe(f'{self._base_topic}/mute/set', qos=1)
+            self._publish_sync_discovery(client)
+            self.logger.info('MQTT subscriptions requested: route=%s volume=True delta=True mute=%s.', self.route_id, self.supports_mute)
+            self.publish_state(available=self._available)
+            self._publish_level_discovery(client)
+            # A reconnect must wait for a fresh measurement, never replay a cached peak.
+            self.publish_audio_level(None)
+
+    def _on_disconnect(self, client: Any, *_args: Any) -> None:
+        if client is self._client:
+            self._connected = False
+            self.logger.warning('MQTT disconnected: route=%s; automatic reconnect remains enabled while running.', self.route_id)
+
+    def _on_connect_fail(self, client: Any, _userdata: Any) -> None:
+        if self._started and client is self._client:
+            self.logger.warning('MQTT connection attempt failed: route=%s; retrying automatically.', self.route_id)
+
+    def _publish_sync_discovery(self, client: Any, *, remove: bool = False) -> None:
+        self.logger.info('MQTT discovery requested: route=%s remove=%s mute=%s.', self.route_id, remove, self.supports_mute)
+        for component, suffix in (('button', 'up'), ('button', 'down'), ('switch', 'mute')):
+            unique_id = f'fensoundswitch_{self._entity_token}_{suffix}'
+            topic = f"{self.parameters['discovery_prefix']}/{component}/{unique_id}/config"
+            if remove or (suffix == 'mute' and not self.supports_mute):
+                client.publish(topic, '', qos=1, retain=True)
+                continue
+            payload = {
+                'name': f"{self.parameters.get('ha_name', 'Volume')} {suffix}",
+                'unique_id': unique_id,
+                'command_topic': f"{self._base_topic}/{'mute' if suffix == 'mute' else 'volume_delta'}/set",
+                'availability_topic': f'{self._base_topic}/availability',
+                'device': {'identifiers': [f'fensoundswitch_{self._entity_token}']},
+            }
+            if suffix == 'mute':
+                payload.update(state_topic=f'{self._base_topic}/mute/state', payload_on='ON', payload_off='OFF',
+                    availability=[{'topic': f'{self._base_topic}/availability'}, {'topic': f'{self._base_topic}/mute/availability'}], availability_mode='all')
+                payload.pop('availability_topic')
+            else:
+                payload['payload_press'] = suffix
+            client.publish(topic, json.dumps(payload, separators=(',', ':')), qos=1, retain=True)
 
     def _clear_button_discovery(self, client: Any) -> None:
         prefix = str(self.parameters["discovery_prefix"])
@@ -255,38 +383,94 @@ class MqttRouteInput:
             },
         }
         topic = f"{self.parameters['discovery_prefix']}/number/{unique_id}/config"
+        if self.sync_enabled:
+            payload.update(state_topic=f'{self._base_topic}/volume/state', availability_topic=f'{self._base_topic}/availability')
         client.publish(topic, json.dumps(payload, separators=(",", ":")), qos=1, retain=True)
+        self.logger.info('MQTT volume discovery requested: route=%s maximum=%s state_feedback=%s.', self.route_id, self.parameters['max_value'], self.sync_enabled)
 
     def _on_message(self, client: Any, _userdata: Any, message: Any) -> None:
-        if not self._started or client is not self._client or getattr(message, "topic", None) != self._command_topic:
+        if not self._started or client is not self._client:
+            self.logger.info('MQTT command ignored: route=%s inactive or replaced client.', self.route_id)
+            return
+        topic = getattr(message, 'topic', None)
+        if self.sync_enabled and getattr(message, 'retain', False):
+            self.logger.info('MQTT retained command ignored: route=%s.', self.route_id)
             return
         payload = getattr(message, "payload", b"")
+        if not isinstance(payload, (str, bytes)) or len(payload) > 32:
+            self.logger.warning('MQTT command ignored: route=%s invalid payload type or length.', self.route_id)
+            return
         if isinstance(payload, bytes):
-            payload = payload.decode("utf-8", errors="ignore")
+            try:
+                payload = payload.decode('utf-8')
+            except UnicodeDecodeError:
+                self.logger.warning('MQTT command ignored: route=%s invalid UTF-8.', self.route_id)
+                return
+        if self.sync_enabled and topic == f'{self._base_topic}/volume_delta/set':
+            if payload in ('up', 'down'):
+                self.logger.info('MQTT command accepted: route=%s delta=%s.', self.route_id, 1 if payload == 'up' else -1)
+                self.dispatch_delta(self.route_id, 1 if payload == 'up' else -1)
+            else:
+                self.logger.warning('MQTT delta command ignored: route=%s invalid direction.', self.route_id)
+            return
+        if self.sync_enabled and topic == f'{self._base_topic}/mute/set':
+            if self.supports_mute and payload in ('ON', 'OFF'):
+                self.logger.info('MQTT command accepted: route=%s muted=%s.', self.route_id, payload == 'ON')
+                self.dispatch_mute(self.route_id, payload == 'ON')
+            else:
+                self.logger.warning('MQTT mute command ignored: route=%s supported=%s invalid or unsupported command.', self.route_id, self.supports_mute)
+            return
+        if topic != self._command_topic:
+            self.logger.info('MQTT command ignored: route=%s unexpected topic.', self.route_id)
+            return
         try:
             volume = int(str(payload).strip())
         except ValueError:
             volume = -1
         if 0 <= volume <= int(self.parameters["max_value"]):
+            self.logger.info('MQTT command accepted: route=%s volume=%d.', self.route_id, volume)
             self.dispatch_volume(self.route_id, volume)
         else:
             self.logger.warning("MQTT route command ignored: route=%s unsupported payload.", self.route_id)
 
     def shutdown(self, timeout: float) -> bool:
-        client, self._client = self._client, None
-        self._started = False
+        self.logger.info('MQTT shutdown requested: route=%s budget_seconds=%.2f.', self.route_id, timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._state_lock:
+            self._level_stopping = True
+            try:
+                self.publish_audio_level(None)
+            except Exception:
+                pass
+            sampler, self._level_sampler = self._level_sampler, None
+            if sampler is not None:
+                sampler.stopped.set()
+        if self.sync_enabled:
+            try:
+                self.publish_state(available=False)
+            except Exception:
+                pass
+        with self._state_lock:
+            client, self._client = self._client, None
+            self._started = False
+        stopped = sampler.stop(min(.2, max(0.0, deadline - time.monotonic()))) if sampler is not None else True
         if client is None:
-            return True
-        if _shutdown_client(client, timeout):
+            return stopped
+        if _shutdown_client(client, max(0.0, deadline - time.monotonic())) and stopped:
+            self.logger.info('MQTT shutdown completed: route=%s.', self.route_id)
             return True
         self.logger.warning("MQTT route input shutdown did not complete: route=%s.", self.route_id)
         return False
 
     def remove(self, timeout: float) -> bool:
+        self.logger.info('MQTT route removal: route=%s connected=%s discovery_cleanup=best-effort.', self.route_id, self._connected)
         client = self._client
         if client is not None and self._started:
             topic = f"{self.parameters['discovery_prefix']}/number/fensoundswitch_{self._entity_token}_volume/config"
             try:
+                if self.sync_enabled:
+                    self._publish_sync_discovery(client, remove=True)
+                    self._publish_level_discovery(client, remove=True)
                 client.publish(topic, "", qos=1, retain=True)
             except Exception:
                 pass
@@ -566,6 +750,7 @@ class MqttInputPlugin:
             return "Not configured"
         return f"{profile['name']} / {values['topic']}"
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         if action_id != MQTT_SLOT_ACTION_ID:
             raise ValueError(f"Unknown MQTT signal action {action_id!r}.")

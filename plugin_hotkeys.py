@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import ctypes
 import queue
 import threading
@@ -124,6 +126,7 @@ class PluginHotkeyController:
     def is_active(self) -> bool:
         return self._active.is_set()
 
+    @logged_operation
     def start(self, timeout: float = START_TIMEOUT_SECONDS) -> None:
         if timeout <= 0:
             raise ValueError("Plugin hotkey startup timeout must be positive.")
@@ -457,6 +460,7 @@ class PluginHotkeyController:
         else:
             self._dispatch_queue.put(None)
 
+    @logged_operation
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
         if timeout < 0:
             raise ValueError("Plugin hotkey stop timeout cannot be negative.")

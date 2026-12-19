@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 from typing import Mapping
 
 import core_audio
@@ -65,24 +67,47 @@ class WindowsMicrophoneGainPlugin:
             return False, str(exc)
         return True, None
 
+    @logged_operation
     def read_volume(self) -> int:
         values = validate_parameters(self._parameters)
         endpoint_id = core_audio.resolve_route_endpoint_id(str(values["endpoint_id"]), core_audio.E_CAPTURE)
         return core_audio.read_endpoint_volume(endpoint_id)
 
+    def read_audio_peak(self) -> float:
+        if not hasattr(self, '_peak_reader'):
+            values = validate_parameters(self._parameters)
+            self._peak_reader = core_audio.EndpointPeakReader(values['endpoint_id'], core_audio.E_CAPTURE)
+        return self._peak_reader()
+
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         values = validate_parameters(self._parameters)
         endpoint_id = core_audio.resolve_route_endpoint_id(str(values["endpoint_id"]), core_audio.E_CAPTURE)
         return core_audio.write_endpoint_volume(endpoint_id, max(0, min(100, int(target_volume))))
 
+    @logged_operation
+    def read_mute(self) -> bool:
+        values = validate_parameters(self._parameters)
+        endpoint_id = core_audio.resolve_route_endpoint_id(str(values["endpoint_id"]), core_audio.E_CAPTURE)
+        return core_audio.read_endpoint_mute(endpoint_id)
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        values = validate_parameters(self._parameters)
+        endpoint_id = core_audio.resolve_route_endpoint_id(str(values["endpoint_id"]), core_audio.E_CAPTURE)
+        return core_audio.set_endpoint_mute(endpoint_id, muted)
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         values = validate_parameters(self._parameters)
         endpoint_id = core_audio.resolve_route_endpoint_id(str(values["endpoint_id"]), core_audio.E_CAPTURE)
         return core_audio.toggle_endpoint_mute(endpoint_id)
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return None
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return None
 

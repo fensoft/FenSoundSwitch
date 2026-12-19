@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 from abc import ABC, abstractmethod
 from typing import Mapping
 
@@ -93,6 +95,7 @@ class AvrFeaturePlugin(ABC):
                 return f"{profile['name']} / {label}"
         return slot_summary(action_id, parameters, self._profiles)
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         values = self.normalize_avr_parameters(action_id, parameters)
         profile = self._profiles.get(values["profile_id"])

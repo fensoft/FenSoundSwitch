@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from diagnostics import get_logger, logged_operation
+
+LOGGER = get_logger(__name__)
+
 import ctypes
 import re
 import subprocess
@@ -259,6 +263,7 @@ def _registry_value(key, name: str, default: object = "") -> object:
     return value
 
 
+@logged_operation
 def enumerate_audio_render_endpoints() -> list[AudioEndpoint]:
     if winreg is None:
         raise AudioOutputError("Windows audio endpoints are unavailable on this platform")
@@ -338,6 +343,7 @@ def monitor_instance_id_from_device_path(device_path: str) -> str | None:
     return "\\".join(match.groups())
 
 
+@logged_operation
 def read_monitor_container(device_path: str) -> MonitorContainer | None:
     if winreg is None:
         raise AudioOutputError("Windows monitor identity is unavailable on this platform")
@@ -361,6 +367,7 @@ def read_monitor_container(device_path: str) -> MonitorContainer | None:
     return MonitorContainer(device_path=device_path, container_id=container_id)
 
 
+@logged_operation
 def match_monitor_audio_endpoints(
     monitors: Iterable[MonitorContainer],
     endpoints: Iterable[AudioEndpoint],
@@ -411,6 +418,7 @@ def match_monitor_audio_endpoints(
     return matches, inferred_paths
 
 
+@logged_operation
 def build_audio_output_plan(
     monitors: Iterable[MonitorContainer],
     selected_device_path: str,
@@ -438,6 +446,7 @@ def build_audio_output_plan(
     )
 
 
+@logged_operation
 def _set_endpoint_visibility(endpoint_id: str, visible: bool) -> None:
     if ENDPOINT_ID_PATTERN.fullmatch(endpoint_id) is None:
         raise AudioOutputError("Refusing an invalid Windows audio endpoint identifier")
@@ -461,6 +470,7 @@ def _set_endpoint_visibility(endpoint_id: str, visible: bool) -> None:
             _release_com(policy)
 
 
+@logged_operation
 def _rename_audio_endpoint(endpoint_id: str, alias: str = AUDIO_OUTPUT_ALIAS) -> None:
     if ENDPOINT_ID_PATTERN.fullmatch(endpoint_id) is None:
         raise AudioOutputError("Refusing an invalid Windows audio endpoint identifier")
@@ -550,6 +560,7 @@ def _current_elevated_helper_command(endpoint_id: str) -> tuple[Path, str, Path]
     return executable, subprocess.list2cmdline(arguments), working_directory
 
 
+@logged_operation
 def request_elevated_endpoint_rename(endpoint_id: str) -> None:
     if ENDPOINT_ID_PATTERN.fullmatch(endpoint_id) is None:
         raise AudioOutputError("Refusing an invalid Windows audio endpoint identifier")
@@ -585,6 +596,7 @@ def run_internal_rename_helper(endpoint_id: str) -> int:
     return 0
 
 
+@logged_operation
 def reconcile_monitor_audio_outputs(
     monitor_device_paths: Iterable[str],
     selected_device_path: str,
@@ -608,6 +620,7 @@ def reconcile_monitor_audio_outputs(
         )
 
     selected = plan.selected_endpoint
+    LOGGER.info('Audio reconciliation plan: selected_visible=%s other_display_endpoints=%d.', selected.visible, len(plan.other_display_endpoints))
     made_selected_visible = False
     if not selected.visible:
         _set_endpoint_visibility(selected.endpoint_id, True)
@@ -638,6 +651,8 @@ def reconcile_monitor_audio_outputs(
         else:
             rename_requested = True
 
+    LOGGER.info('Audio reconciliation completed: selected_enabled=%s hidden=%d rename_needed=%s rename_requested=%s rename_failed=%s.',
+                made_selected_visible, hidden_count, rename_needed, rename_requested, rename_request_error is not None)
     return AudioOutputResult(
         endpoint_id=selected.endpoint_id,
         hidden_count=hidden_count,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 from typing import Mapping
 
 import bluetooth_audio
@@ -98,11 +100,13 @@ class WindowsBluetoothVolumePlugin:
             return False, str(exc)
         return True, None
 
+    @logged_operation
     def read_volume(self) -> int:
         values = validate_parameters(self._parameters)
         endpoint = bluetooth_audio.resolve_bluetooth_audio_endpoint(values["bluetooth_name"])
         return core_audio.read_endpoint_volume(endpoint.endpoint_id)
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         values = validate_parameters(self._parameters)
         endpoint = bluetooth_audio.resolve_bluetooth_audio_endpoint(values["bluetooth_name"])
@@ -110,9 +114,11 @@ class WindowsBluetoothVolumePlugin:
             endpoint.endpoint_id, max(0, min(100, int(target_volume)))
         )
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return None
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return None
 

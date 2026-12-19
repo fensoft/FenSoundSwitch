@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import logging
 import threading
 from typing import Mapping
@@ -89,6 +91,7 @@ class WindowsDefaultDevicePlugin:
             SlotAction("cycle-microphone", "Cycle Windows microphone", "Selects the next active Windows communications recording device."),
         ]
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         if action_id not in _ACTIONS:
             raise ValueError(f"Unknown default-device slot action {action_id!r}.")

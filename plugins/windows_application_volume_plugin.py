@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import base64
 import ctypes
 import ctypes.wintypes
@@ -320,6 +322,7 @@ class WindowsApplicationVolumePlugin:
         except ValueError:
             return None
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> int:
         if action_id != SET_VOLUME_ACTION:
             raise ValueError(f"Unknown Windows application volume action {action_id!r}.")
@@ -393,21 +396,40 @@ class WindowsApplicationVolumePlugin:
             return False, str(exc)
         return True, None
 
+    @logged_operation
     def read_volume(self) -> int:
         values = validate_parameters(self._parameters)
         return core_audio.read_application_session_volume(values["endpoint_id"], values["executable_path"])
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         values = validate_parameters(self._parameters)
         return core_audio.write_application_session_volume(values["endpoint_id"], values["executable_path"], max(0, min(100, int(target_volume))))
 
+    def read_audio_peak(self) -> float:
+        values = validate_parameters(self._parameters)
+        return core_audio.read_application_session_peak(values['endpoint_id'], values['executable_path'])
+
+    @logged_operation
+    def read_mute(self) -> bool:
+        values = validate_parameters(self._parameters)
+        return core_audio.read_application_session_mute(values["endpoint_id"], values["executable_path"])
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        values = validate_parameters(self._parameters)
+        return core_audio.set_application_session_mute(values["endpoint_id"], values["executable_path"], muted)
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         values = validate_parameters(self._parameters)
         return core_audio.toggle_application_session_mute(values["endpoint_id"], values["executable_path"])
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return None
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return None
 

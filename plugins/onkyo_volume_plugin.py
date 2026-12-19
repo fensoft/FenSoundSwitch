@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import json
 import os
 import socket
@@ -504,9 +506,11 @@ class OnkyoVolumePlugin(AvrFeaturePlugin):
             return False, "Configure an Onkyo eISCP receiver in Integrations."
         return True, None
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return
 
@@ -531,21 +535,40 @@ class OnkyoVolumePlugin(AvrFeaturePlugin):
         else:
             raise ValueError("That AVR feature is unavailable.")
 
+    @logged_operation
     def read_volume(self) -> int:
         with self._lock:
             return GENERAL_MAIN_ZONE_PROFILE.to_percent(self._request_volume_locked(b"!1MVLQSTN\r"))
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         raw_value = GENERAL_MAIN_ZONE_PROFILE.from_percent(target_volume)
         with self._lock:
             response = self._request_volume_locked(f"!1MVL{raw_value:02X}\r".encode("ascii"))
             return GENERAL_MAIN_ZONE_PROFILE.to_percent(response)
 
+    @logged_operation
     def write_volume_fast(self, target_volume: int) -> None:
         raw_value = GENERAL_MAIN_ZONE_PROFILE.from_percent(target_volume)
         with self._lock:
             self._send_unconfirmed_locked(f"!1MVL{raw_value:02X}\r".encode("ascii"))
 
+    @logged_operation
+    def read_mute(self) -> bool:
+        with self._lock:
+            return self._request_mute_locked(b"!1AMTQSTN\r")
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        if type(muted) is not bool:
+            raise ValueError("Mute state must be boolean.")
+        with self._lock:
+            confirmed = self._request_mute_locked(b"!1AMT01\r" if muted else b"!1AMT00\r")
+            if confirmed is not muted:
+                raise RuntimeError("The receiver did not confirm its mute state.")
+            return confirmed
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         with self._lock:
             return self._request_mute_locked(b"!1AMTTG\r")

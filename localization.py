@@ -793,6 +793,24 @@ for _locale, _invalid, _timeout in (
     })
 
 
+for _locale, _values in {
+    'de': {'MQTT sync setting must be boolean.': 'Die MQTT-Synchronisierung muss ein boolescher Wert sein.', 'MQTT integration is unavailable.': 'Die MQTT-Integration ist nicht verfügbar.', 'Select an output/provider.': 'Wählen Sie einen Ausgang/Anbieter.'},
+    'es': {'MQTT sync setting must be boolean.': 'La sincronización MQTT debe ser booleana.', 'MQTT integration is unavailable.': 'La integración MQTT no está disponible.', 'Select an output/provider.': 'Seleccione una salida/proveedor.'},
+    'fr': {'MQTT sync setting must be boolean.': 'Le réglage de synchronisation MQTT doit être un booléen.', 'MQTT integration is unavailable.': 'L’intégration MQTT est indisponible.', 'Select an output/provider.': 'Sélectionnez une sortie/un fournisseur.'},
+    'it': {'MQTT sync setting must be boolean.': 'La sincronizzazione MQTT deve essere booleana.', 'MQTT integration is unavailable.': 'L’integrazione MQTT non è disponibile.', 'Select an output/provider.': 'Seleziona un’uscita/un fornitore.'},
+}.items():
+    _source_translations[_locale].update(_values)
+
+
+for _locale, _values in {
+    'de': {'Mute state must be boolean.': 'Der Stummschaltstatus muss ein boolescher Wert sein.', 'MQTT sync': 'MQTT-Synchronisierung', 'None': 'Keine', 'No local input binding.': 'Keine lokale Eingabebelegung.', 'Legacy broker (preserved)': 'Bisheriger Broker (beibehalten)', 'Maximum volume': 'Maximale Lautstärke'},
+    'es': {'Mute state must be boolean.': 'El estado de silencio debe ser booleano.', 'MQTT sync': 'Sincronización MQTT', 'None': 'Ninguna', 'No local input binding.': 'Sin entrada local asignada.', 'Legacy broker (preserved)': 'Broker anterior (conservado)', 'Maximum volume': 'Volumen máximo'},
+    'fr': {'Mute state must be boolean.': 'L’état muet doit être un booléen.', 'MQTT sync': 'Synchronisation MQTT', 'None': 'Aucune', 'No local input binding.': 'Aucune entrée locale associée.', 'Legacy broker (preserved)': 'Ancien courtier (conservé)', 'Maximum volume': 'Volume maximal'},
+    'it': {'Mute state must be boolean.': 'Lo stato di silenziamento deve essere booleano.', 'MQTT sync': 'Sincronizzazione MQTT', 'None': 'Nessuno', 'No local input binding.': 'Nessun ingresso locale associato.', 'Legacy broker (preserved)': 'Broker precedente (conservato)', 'Maximum volume': 'Volume massimo'},
+}.items():
+    _source_translations[_locale].update(_values)
+
+
 def set_language(language: str) -> None:
     global _language
     _language = language if language in {"en", "de", "es", "fr", "it"} else "en"
@@ -932,3 +950,7 @@ def translate_source(text: str) -> str:
             translated = translated.replace(source, phrases[source])
         return translated
     return text
+
+
+# Audio activity route editor labels.
+_source_translations["fr"].update({'Audio level source (10 s peak)': 'Source du niveau audio (maximum sur 10 s)', 'Automatic (route audio source)': 'Automatique (source audio de la route)', 'Refresh audio sources': 'Actualiser les sources audio', 'Audio sources unavailable. Try Refresh.': 'Sources audio indisponibles. Réessayez avec Actualiser.', 'Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.': 'Signal numérique, pas le bruit des enceintes. Pour DDC/AVR, sélectionnez la sortie Windows qui transmet le son.', 'Select an audio level source: automatic, off, or a Windows endpoint.': 'Sélectionnez une source de niveau audio : automatique, désactivée ou une sortie Windows.'})

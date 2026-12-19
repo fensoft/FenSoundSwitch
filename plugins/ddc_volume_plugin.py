@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import threading
 from typing import Mapping
 
@@ -113,22 +115,26 @@ class DdcVolumePlugin:
             return False, "Select a DDC monitor in Routes."
         return True, None
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         self._active = True
         self._topology_invalidated = False
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         self._active = False
 
     def on_volume_topology_changed(self) -> None:
         self._topology_invalidated = True
 
+    @logged_operation
     def read_volume(self) -> int:
         monitor, monitors = self._resolve_selected_monitor()
         value = read_monitor_volume(monitor)
         self._schedule_audio_reconciliation(monitors, monitor)
         return value
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         monitor, monitors = self._resolve_selected_monitor()
         value = set_monitor_volume(monitor, max(0, min(100, int(target_volume))))

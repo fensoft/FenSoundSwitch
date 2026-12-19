@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import ctypes
 from ctypes import wintypes
 import json
@@ -709,6 +711,7 @@ class DiscordOutputPlugin:
             "Temporarily switches Discord to another output, then restores the original output.",
         )]
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         if action_id != "switch-output":
             raise ValueError(f"Unknown Discord slot action {action_id!r}.")

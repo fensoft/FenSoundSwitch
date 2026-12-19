@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import json
 import os
 import re
@@ -11,7 +13,7 @@ from ddc import MonitorIdentity, SavedMonitorSelection
 from plugin_api import ActionHotkeyBinding, HotkeySpec
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 DEFAULT_CHANGE_SPEED = "slow"
 CHANGE_SPEEDS = frozenset(("slow", "medium", "fast"))
 DEFAULT_UI_LANGUAGE = "auto"
@@ -56,6 +58,8 @@ class VolumeRoute:
     input: "RouteEndpoint"
     output: "RouteEndpoint"
     route_type: str = DEFAULT_ROUTE_TYPE
+    mqtt_sync: dict[str, object] | None = None
+    audio_level_source: str | dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         name = normalize_route_name(self.name)
@@ -64,6 +68,11 @@ class VolumeRoute:
         object.__setattr__(self, "name", name)
         if not isinstance(self.route_type, str) or self.route_type not in ROUTE_TYPE_LABELS:
             raise ValueError("Route type is invalid.")
+        from route_audio_level import validate_source
+        source = self.audio_level_source
+        if source is None:
+            source = self.mqtt_sync.get('audio_level_source', 'auto') if self.mqtt_sync is not None else 'off'
+        object.__setattr__(self, 'audio_level_source', validate_source(source))
 
     @property
     def input_id(self) -> str:
@@ -275,6 +284,7 @@ def load_change_speed() -> str:
     return _normalized_change_speed(data.get("change_speed")) or DEFAULT_CHANGE_SPEED
 
 
+@logged_operation
 def save_change_speed(change_speed: str) -> None:
     normalized_speed = _normalized_change_speed(change_speed)
     if normalized_speed is None:
@@ -293,6 +303,7 @@ def load_ui_language() -> str:
     return _normalized_ui_language(data.get("ui_language")) or DEFAULT_UI_LANGUAGE
 
 
+@logged_operation
 def save_ui_language(ui_language: str) -> None:
     normalized = _normalized_ui_language(ui_language)
     if normalized is None:
@@ -414,6 +425,8 @@ def _normalized_volume_routes(value: object) -> tuple[VolumeRoute, ...] | None:
             return None
         route_id = _optional_string(item.get("route_id"))
         input_endpoint = _endpoint(item.get("input"))
+        if item.get("input") == {"plugin_id": "", "parameters": {}}:
+            input_endpoint = RouteEndpoint("", {})
         output_endpoint = _endpoint(item.get("output"))
         # v5 records are accepted only as a migration source.
         if input_endpoint is None and output_endpoint is None:
@@ -438,7 +451,25 @@ def _normalized_volume_routes(value: object) -> tuple[VolumeRoute, ...] | None:
         route_type = item.get("route_type", DEFAULT_ROUTE_TYPE)
         if not isinstance(route_type, str) or route_type not in ROUTE_TYPE_LABELS:
             return None
-        routes.append(VolumeRoute(route_id, name, input_endpoint, output_endpoint, route_type))
+        mqtt_sync = item.get("mqtt_sync")
+        if mqtt_sync is not None:
+            sync_endpoint = _endpoint({"plugin_id": "mqtt", "parameters": mqtt_sync})
+            if sync_endpoint is None:
+                return None
+            mqtt_sync = sync_endpoint.parameters
+        if input_endpoint.plugin_id == "mqtt":
+            if mqtt_sync is not None and mqtt_sync != input_endpoint.parameters:
+                return None
+            mqtt_sync = input_endpoint.parameters
+            input_endpoint = RouteEndpoint("", {})
+        try:
+            source = item.get('audio_level_source')
+            if 'audio_level_source' in item:
+                from route_audio_level import validate_source
+                source = validate_source(source)
+            routes.append(VolumeRoute(route_id, name, input_endpoint, output_endpoint, route_type, mqtt_sync, source))
+        except ValueError:
+            return None
     return tuple(routes)
 
 
@@ -456,11 +487,12 @@ def load_input_routes() -> tuple[VolumeRoute, ...]:
     return ()
 
 
+@logged_operation
 def save_input_routes(routes: tuple[VolumeRoute, ...] | list[VolumeRoute]) -> None:
     if not isinstance(routes, (list, tuple)):
         raise ValueError("Volume routes must be an ordered list.")
     raw = [
-        {"route_id": route.route_id, "name": route.name, "route_type": route.route_type, "input": {"plugin_id": route.input.plugin_id, "parameters": route.input.parameters}, "output": {"plugin_id": route.output.plugin_id, "parameters": route.output.parameters}}
+        {"route_id": route.route_id, "name": route.name, "route_type": route.route_type, "mqtt_sync": route.mqtt_sync, "audio_level_source": route.audio_level_source, "input": {"plugin_id": route.input.plugin_id, "parameters": route.input.parameters}, "output": {"plugin_id": route.output.plugin_id, "parameters": route.output.parameters}}
         if isinstance(route, VolumeRoute) else route
         for route in routes
     ]
@@ -472,7 +504,7 @@ def save_input_routes(routes: tuple[VolumeRoute, ...] | list[VolumeRoute]) -> No
     payload["schema_version"] = SCHEMA_VERSION
     payload.pop("input_routes", None)
     payload["volume_routes"] = [
-        {"route_id": route.route_id, "name": route.name, "route_type": route.route_type, "input": {"plugin_id": route.input.plugin_id, "parameters": route.input.parameters}, "output": {"plugin_id": route.output.plugin_id, "parameters": route.output.parameters}}
+        {"route_id": route.route_id, "name": route.name, "route_type": route.route_type, "mqtt_sync": route.mqtt_sync, "audio_level_source": route.audio_level_source, "input": {"plugin_id": route.input.plugin_id, "parameters": route.input.parameters}, "output": {"plugin_id": route.output.plugin_id, "parameters": route.output.parameters}}
         for route in normalized
     ]
     _write_settings_object(payload)
@@ -570,6 +602,7 @@ def load_action_signals() -> tuple[ActionSignal, ...]:
     return signals if signals is not None else ()
 
 
+@logged_operation
 def save_action_signals(signals: tuple[ActionSignal, ...] | list[ActionSignal]) -> None:
     if not isinstance(signals, (list, tuple)):
         raise ValueError("Automations must be an ordered list.")
@@ -621,7 +654,7 @@ def load_selected_monitor_key() -> SavedMonitorSelection | None:
         return None
 
     schema_version = data.get("schema_version")
-    if schema_version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
+    if schema_version in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, SCHEMA_VERSION):
         identity_data = selected_monitor.get("identity")
         if not isinstance(identity_data, dict):
             return None
@@ -653,6 +686,7 @@ def load_selected_monitor_key() -> SavedMonitorSelection | None:
     return SavedMonitorSelection(description=description, legacy_ordinal=ordinal)
 
 
+@logged_operation
 def save_selected_monitor_key(selection: SavedMonitorSelection) -> None:
     if selection.identity is None or not selection.identity.device_path.strip():
         raise ValueError("Cannot save a monitor selection without a stable identity.")

@@ -4,7 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-No changes yet.
+## [1.6.0] - 2026-12-19
+
+### Changed
+
+- Audio-level values have no decimals. Rises publish at the next sample; falls require at least a 5% relative decrease from the last sent value. Heartbeats repeat the accepted value to preserve sensor freshness.
+- Replaced route cards with a persistent route list and inline device/audio/MQTT blocks, collapsible advanced settings, and independent drafts that survive navigation and live updates. Audio source selection and the local 10-second peak meter now work without MQTT; schema 14 preserves older sources and keeps previously unmetered routes disabled.
+- Added an MQTT/Home Assistant audio-level sensor per route: sampled digital peak maximum over 10 seconds, published every second, with automatic Windows endpoint/application metering or an explicit Windows output source for DDC/AVR routes. Missing readings are unavailable, and stale sensor states expire.
+- Added timed operational logging across DDC, AVR and other volume providers, Windows audio and Bluetooth, audio-output reconciliation, hotkey/tray/display thread lifecycle, settings saves, and system automation. DDC logs include selection outcomes, target values, readbacks, and skipped writes without monitor serials or raw capabilities.
+- Expanded diagnostics for MQTT connection/retry/discovery, command queues and rejection reasons, route readiness, volume/mute operations, stale completions, and timed automation steps. The Diagnostics page shows the latest 16,384 characters within the interface protocol limit; retained log files are unchanged. Credentials and raw payloads are not logged.
+- MQTT is now optional bidirectional route sync instead of a selectable Input; Input can be None. Existing MQTT routes retain their broker settings, topics, and Home Assistant identity through schema-13 migration.
+- MQTT routes accept volume up/down, absolute volume and supported explicit mute/unmute commands, and publish confirmed state and availability. Retained commands are ignored.
 
 ## [1.5.0] - 2026-12-19
 

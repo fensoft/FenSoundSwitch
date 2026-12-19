@@ -15,6 +15,7 @@ Build named routes for the rooms and devices you use. Choose a monitor or receiv
 - Control compatible displays, Windows applications and soundcards, Bluetooth audio devices, HTTP JSON devices, and popular network receivers.
 - Optionally turn a configured receiver on and select its input when its route first activates.
 - Reuse named MQTT/Home Assistant broker configurations across volume routes, button-triggered automations, and raw or Home Assistant-compatible publish steps.
+- Choose **None** for a route's Input when no local keys should control it. Enable **MQTT sync** separately to share a route's volume and mute with MQTT/Home Assistant, with or without keyboard input. Existing MQTT-input routes migrate automatically without adding keyboard shortcuts.
 - AVR automations offer **Set AVR input**, **Turn AVR on**, **Turn AVR off**, and **Mute AVR** once for all supported brands. Select a configured receiver profile; input choices follow that receiver. Mute explicitly keeps the receiver muted, while keyboard mute still toggles. Existing brand-specific saved actions remain supported.
 - DDC input automation steps skip an absent selected monitor and continue with the following steps. Ambiguous monitor identities and DDC write/readback failures still stop the automation.
 - Onkyo input actions fetch receiver-reported input names in the background when the editor opens. Renamed inputs appear when the receiver exposes them; otherwise standard names remain available. **Refresh input names** reloads names without changing receiver settings or saved input IDs.
@@ -28,6 +29,39 @@ Build named routes for the rooms and devices you use. Choose a monitor or receiv
 - Follow the Windows language automatically or choose English, German, Spanish, French, or Italian for the command center.
 - Check the exact release tag, or `dev` for source/local builds, on the About page.
 - Accept an update notification to download and install the latest Windows release, or check from About.
+
+## Route audio activity (Windows)
+
+The command center keeps its navigation on the left. In **Routes**, select a
+route in the list to edit **Device & controls**, **Measured audio source**, and
+**MQTT / Home Assistant** side by side or below; less-used settings are under
+**Advanced options**. Drafts survive route/page navigation and live updates;
+**Save changes** applies them, **Cancel** discards them, and **Duplicate** creates
+an independent draft with a new Home Assistant identity.
+
+In **Measured audio source**, **Audio level source (10 s peak)** selects
+automatic metering, a Windows audio output, or Disabled. Automatic metering
+supports Windows soundcard, microphone-gain and exact-application routes.
+For DDC, AVR, Bluetooth or other routes, select the Windows output carrying
+the sound; sound produced by a different device directly into an AVR cannot
+be observed from Windows.
+
+The selected source and local meter work independently of MQTT. Disabling MQTT
+does not clear that source. Older routes without MQTT keep metering disabled;
+existing MQTT sources migrate automatically when the configuration is next saved.
+
+When MQTT sync is enabled, Home Assistant discovers a read-only **audio level (10 s peak)** sensor in
+percent, rounded to a whole number. It tracks the largest sampled digital peak
+in the last 10 seconds: increases are sent immediately (at the next sample),
+decreases only when at least 5% below the last sent value (80 → 76, for example).
+A one-second heartbeat repeats the last accepted value to keep it fresh.
+It is not an average or acoustic loudness in dB SPL, and
+endpoint metering is before master-volume attenuation. Software meters cannot
+observe exclusive-mode audio and may report zero in that mode. Sampling can
+miss sounds shorter than the polling interval. No audio is recorded.
+Missing/failed sources are unavailable rather than zero; sensor readings expire
+after three seconds without an update. This feature does not change volume,
+mute, the Windows default device, or endpoint visibility.
 
 ## Platform Support
 

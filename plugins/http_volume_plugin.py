@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import http.client
 import json
 import re
@@ -200,10 +202,12 @@ class HttpVolumeOutput:
     def is_volume_provider_available(self) -> tuple[bool, str | None]:
         return True, None
 
+    @logged_operation
     def read_volume(self) -> int:
         with self._lock:
             return self._read_volume_locked()
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         target = max(0, min(100, int(target_volume)))
         with self._lock:
@@ -253,9 +257,11 @@ class HttpVolumeOutput:
             if connection is not None:
                 connection.close()
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return None
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return None
 

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from diagnostics import get_logger, logged_operation
+
+LOGGER = get_logger(__name__)
+
 import json
 import re
 import subprocess
@@ -259,12 +263,14 @@ class SystemAutomationPlugin:
             return configured[1] if configured else "Not configured"
         return ""
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         if action_id in {BRIGHTNESS_ACTION, CONTRAST_ACTION}:
             configured = _ddc_parameters(parameters)
             if configured is None:
                 raise ValueError("Configure this DDC automation step first.")
             selection, value = configured
+            LOGGER.info('DDC picture setting requested: action=%s target=%d.', action_id, value)
             monitors = enumerate_monitors()
             match = match_selected_monitor(monitors, selection)
             if match.status != SelectionMatchStatus.FOUND or match.index is None:
@@ -278,6 +284,7 @@ class SystemAutomationPlugin:
                         if current != value:
                             getattr(monitor_ref.monitor, setter_name)(value)
                         confirmed = _percentage(getattr(monitor_ref.monitor, getter_name)())
+                        LOGGER.info('DDC picture setting readback: action=%s previous=%d target=%d confirmed=%d.', action_id, current, value, confirmed)
             except Exception as exc:
                 raise DDCError(f"Failed to set monitor {action_id.removeprefix('set-')}: {exc}") from exc
             if confirmed != value:
@@ -285,6 +292,7 @@ class SystemAutomationPlugin:
             return
         if action_id == HTTP_ACTION:
             values = _http_parameters(parameters)
+            LOGGER.info('HTTP automation starting: method=%s timeout_seconds=%s.', values['method'], values['timeout'])
             data = str(values["body"]).encode("utf-8") if values["body"] or values["method"] in {"POST", "PUT", "PATCH"} else None
             request = urllib.request.Request(str(values["url"]), data=data, headers=dict(values["headers"]), method=str(values["method"]))
             try:
@@ -292,6 +300,7 @@ class SystemAutomationPlugin:
                     raw_status = getattr(response, "status", None)
                     status = int(raw_status if raw_status is not None else response.getcode())
                     response.read(1)
+                    LOGGER.info('HTTP automation response: status=%d.', status)
             except urllib.error.HTTPError as exc:
                 raise RuntimeError(f"HTTP request failed with status {exc.code}.") from exc
             if not 200 <= status < 300:
@@ -302,6 +311,7 @@ class SystemAutomationPlugin:
             if configured is None:
                 raise ValueError("Configure this Windows power-plan step first.")
             guid, _name = configured
+            LOGGER.info('Power-plan activation requested; confirmation will follow.')
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             with self._power_lock:
                 subprocess.run(["powercfg", "/setactive", guid], check=True, capture_output=True, text=True, timeout=POWERCFG_TIMEOUT, shell=False, creationflags=flags)
@@ -309,6 +319,7 @@ class SystemAutomationPlugin:
             match = _POWER_LINE.search(active.stdout)
             if match is None or match.group(1).lower() != guid:
                 raise RuntimeError("Windows did not confirm the requested active power plan.")
+            LOGGER.info('Power-plan activation confirmed.')
             return
         raise ValueError(f"Unknown system automation action {action_id!r}.")
 

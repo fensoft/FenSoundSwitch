@@ -1,7 +1,10 @@
 """Focused Core Audio endpoint adapter for route and plugin worker threads."""
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import ctypes
+import math
 import ntpath
 import uuid
 from ctypes import wintypes
@@ -47,6 +50,7 @@ class RenderAudioSession:
 CLSID_MMDEVICE_ENUMERATOR = GUID.parse("BCDE0395-E52F-467C-8E3D-C4579291692E")
 IID_IMMDEVICE_ENUMERATOR = GUID.parse("A95664D2-9614-4F35-A746-DE8DB63617E6")
 IID_IAUDIO_ENDPOINT_VOLUME = GUID.parse("5CDF2C82-841E-4546-9722-0CF74078229A")
+IID_IAUDIO_METER_INFORMATION = GUID.parse("C02216F6-8C67-4B5B-9D00-D008E73E0064")
 IID_IAUDIO_CLIENT = GUID.parse("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")
 IID_IAUDIO_RENDER_CLIENT = GUID.parse("F294ACFC-3146-4483-A7BF-ADDCA7C260E2")
 IID_IAUDIO_SESSION_CONTROL = GUID.parse("F4B1A599-7266-4319-A8CA-E70ACB11E8CD")
@@ -233,18 +237,25 @@ def _enumerate_endpoints(data_flow: int) -> list[RenderEndpoint]:
             _release(enumerator)
 
 
+@logged_operation
 def enumerate_render_endpoints() -> list[RenderEndpoint]:
     """Enumerate active render endpoints; call only from configuration workers."""
     return _enumerate_endpoints(E_RENDER)
 
 
+@logged_operation
 def enumerate_capture_endpoints() -> list[RenderEndpoint]:
     """Enumerate active microphone/capture endpoints; call only from configuration workers."""
     return _enumerate_endpoints(E_CAPTURE)
 
 
+@logged_operation
 def get_default_audio_endpoint_id(data_flow: int, role: int) -> str:
     """Read one Windows default endpoint ID without changing endpoint state."""
+    return _default_audio_endpoint_id(data_flow, role)
+
+
+def _default_audio_endpoint_id(data_flow: int, role: int) -> str:
     if data_flow not in (E_RENDER, E_CAPTURE) or role not in (ROLE_CONSOLE, ROLE_MULTIMEDIA, ROLE_COMMUNICATIONS):
         raise ValueError("Audio endpoint flow or role is invalid.")
     with _Apartment():
@@ -280,6 +291,7 @@ def resolve_route_endpoint_id(endpoint_id: str, data_flow: int) -> str:
     return endpoint_id
 
 
+@logged_operation
 def set_default_audio_endpoint(endpoint_id: str, role: int) -> None:
     """Set one Windows default role through the system PolicyConfig COM API."""
     if not isinstance(endpoint_id, str) or not endpoint_id.strip():
@@ -350,6 +362,7 @@ def _device_for_id(endpoint_id: str) -> ctypes.c_void_p:
         _release(enumerator)
 
 
+@logged_operation
 def read_endpoint_volume(endpoint_id: str) -> int:
     with _Apartment():
         device = _device_for_id(endpoint_id)
@@ -363,6 +376,7 @@ def read_endpoint_volume(endpoint_id: str) -> int:
             _release(volume); _release(device)
 
 
+@logged_operation
 def write_endpoint_volume(endpoint_id: str, target_volume: int) -> int:
     target = max(0, min(100, int(target_volume)))
     with _Apartment():
@@ -376,7 +390,24 @@ def write_endpoint_volume(endpoint_id: str, target_volume: int) -> int:
             _release(volume); _release(device)
 
 
+@logged_operation
+def read_endpoint_mute(endpoint_id: str) -> bool:
+    return _endpoint_mute(endpoint_id, read_only=True)
+
+
+@logged_operation
+def set_endpoint_mute(endpoint_id: str, muted: bool) -> bool:
+    if type(muted) is not bool:
+        raise ValueError("Mute state must be boolean.")
+    return _endpoint_mute(endpoint_id, target=muted)
+
+
+@logged_operation
 def toggle_endpoint_mute(endpoint_id: str) -> bool:
+    return _endpoint_mute(endpoint_id)
+
+
+def _endpoint_mute(endpoint_id: str, target: bool | None = None, *, read_only: bool = False) -> bool:
     with _Apartment():
         device = _device_for_id(endpoint_id)
         volume = None
@@ -385,7 +416,10 @@ def toggle_endpoint_mute(endpoint_id: str) -> bool:
             muted = wintypes.BOOL()
             get_mute = _method(volume, IAUDIO_ENDPOINT_VOLUME_GET_MUTE, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
             _check(int(get_mute(volume, ctypes.byref(muted))), "IAudioEndpointVolume.GetMute")
-            target = not bool(muted.value)
+            if read_only:
+                return bool(muted.value)
+            if target is None:
+                target = not bool(muted.value)
             _check(int(_method(volume, IAUDIO_ENDPOINT_VOLUME_SET_MUTE, ctypes.c_long, [wintypes.BOOL, ctypes.c_void_p])(volume, target, None)), "IAudioEndpointVolume.SetMute")
             confirmed = wintypes.BOOL()
             _check(int(get_mute(volume, ctypes.byref(confirmed))), "IAudioEndpointVolume.GetMute")
@@ -506,6 +540,7 @@ def normalize_application_executable_path(value: str) -> str:
     return ntpath.normcase(ntpath.normpath(value.strip()))
 
 
+@logged_operation
 def enumerate_render_audio_sessions() -> list[RenderAudioSession]:
     """Enumerate controllable active render sessions; call only from configuration workers."""
     sessions: list[RenderAudioSession] = []
@@ -527,7 +562,7 @@ def enumerate_render_audio_sessions() -> list[RenderAudioSession]:
     return sessions
 
 
-def _with_application_session(endpoint_id: str, executable_path: str, operation: object) -> object:
+def _with_application_session(endpoint_id: str, executable_path: str, operation: object, *, meter: bool = False) -> object:
     expected = normalize_application_executable_path(executable_path)
     with _Apartment():
         device = _device_for_id(endpoint_id)
@@ -543,7 +578,9 @@ def _with_application_session(endpoint_id: str, executable_path: str, operation:
                 raise CoreAudioError("The selected application has no active audio session on the configured output.")
             if len(matches) != 1:
                 raise CoreAudioError("The selected application audio session is ambiguous on the configured output.")
-            volume = _query_interface(matches[0], IID_ISIMPLE_AUDIO_VOLUME, "IAudioSessionControl.QueryInterface(ISimpleAudioVolume)")
+            interface = IID_IAUDIO_METER_INFORMATION if meter else IID_ISIMPLE_AUDIO_VOLUME
+            operation_name = 'IAudioMeterInformation' if meter else 'ISimpleAudioVolume'
+            volume = _query_interface(matches[0], interface, f'IAudioSessionControl.QueryInterface({operation_name})')
             try:
                 return operation(volume)  # type: ignore[operator]
             finally:
@@ -554,6 +591,56 @@ def _with_application_session(endpoint_id: str, executable_path: str, operation:
             _release(device)
 
 
+def _meter_peak(meter: ctypes.c_void_p) -> float:
+    value = ctypes.c_float()
+    _check(int(_method(meter, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)])(meter, ctypes.byref(value))), 'IAudioMeterInformation.GetPeakValue')
+    peak = float(value.value)
+    if not math.isfinite(peak) or not 0 <= peak <= 1:
+        raise CoreAudioError('Invalid audio peak.')
+    return peak
+
+
+def read_endpoint_peak(endpoint_id: str) -> float:
+    """Digital peak before endpoint attenuation; never capture or change audio."""
+    with _Apartment():
+        device = _device_for_id(endpoint_id)
+        meter = ctypes.c_void_p()
+        try:
+            state = wintypes.DWORD()
+            _check(int(_method(device, 6, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)])(device, ctypes.byref(state))), 'IMMDevice.GetState')
+            if state.value != DEVICE_STATE_ACTIVE:
+                raise CoreAudioError('Audio level endpoint is not active.')
+            _check(int(_method(device, 3, ctypes.c_long, [ctypes.POINTER(GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)])(
+                device, ctypes.byref(IID_IAUDIO_METER_INFORMATION), CLSCTX_ALL, None, ctypes.byref(meter))), 'IMMDevice.Activate(IAudioMeterInformation)')
+            return _meter_peak(meter)
+        finally:
+            _release(meter)
+            _release(device)
+
+
+class EndpointPeakReader:
+    """Resolve dynamic defaults quietly, invalidating history on source changes."""
+    def __init__(self, endpoint_id: str, data_flow: int) -> None:
+        self.endpoint_id = endpoint_id
+        self.data_flow = data_flow
+        self.previous: str | None = None
+
+    def __call__(self) -> float:
+        endpoint_id = self.endpoint_id
+        if endpoint_id in (DEFAULT_ENDPOINT_ID, VOICE_ENDPOINT_ID):
+            role = ROLE_CONSOLE if endpoint_id == DEFAULT_ENDPOINT_ID else ROLE_COMMUNICATIONS
+            endpoint_id = _default_audio_endpoint_id(self.data_flow, role)
+        previous, self.previous = self.previous, endpoint_id
+        if previous is not None and endpoint_id != previous:
+            raise CoreAudioError('Audio level source changed.')
+        return read_endpoint_peak(endpoint_id)
+
+
+def read_application_session_peak(endpoint_id: str, executable_path: str) -> float:
+    return float(_with_application_session(endpoint_id, executable_path, _meter_peak, meter=True))
+
+
+@logged_operation
 def read_application_session_volume(endpoint_id: str, executable_path: str) -> int:
     def read(volume: ctypes.c_void_p) -> int:
         value = ctypes.c_float()
@@ -563,6 +650,7 @@ def read_application_session_volume(endpoint_id: str, executable_path: str) -> i
     return int(_with_application_session(endpoint_id, executable_path, read))
 
 
+@logged_operation
 def write_application_session_volume(endpoint_id: str, executable_path: str, target_volume: int) -> int:
     target = max(0, min(100, int(target_volume)))
 
@@ -575,22 +663,42 @@ def write_application_session_volume(endpoint_id: str, executable_path: str, tar
     return int(_with_application_session(endpoint_id, executable_path, write))
 
 
+@logged_operation
+def read_application_session_mute(endpoint_id: str, executable_path: str) -> bool:
+    return _application_session_mute(endpoint_id, executable_path, read_only=True)
+
+
+@logged_operation
+def set_application_session_mute(endpoint_id: str, executable_path: str, muted: bool) -> bool:
+    if type(muted) is not bool:
+        raise ValueError("Mute state must be boolean.")
+    return _application_session_mute(endpoint_id, executable_path, target=muted)
+
+
+@logged_operation
 def toggle_application_session_mute(endpoint_id: str, executable_path: str) -> bool:
+    return _application_session_mute(endpoint_id, executable_path)
+
+
+def _application_session_mute(endpoint_id: str, executable_path: str, target: bool | None = None, *, read_only: bool = False) -> bool:
     def toggle(volume: ctypes.c_void_p) -> bool:
         muted = wintypes.BOOL()
         get_mute = _method(volume, ISIMPLE_AUDIO_VOLUME_GET_MUTE, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
         _check(int(get_mute(volume, ctypes.byref(muted))), "ISimpleAudioVolume.GetMute")
-        target = not bool(muted.value)
-        _check(int(_method(volume, ISIMPLE_AUDIO_VOLUME_SET_MUTE, ctypes.c_long, [wintypes.BOOL, ctypes.c_void_p])(volume, target, None)), "ISimpleAudioVolume.SetMute")
+        if read_only:
+            return bool(muted.value)
+        requested = not bool(muted.value) if target is None else target
+        _check(int(_method(volume, ISIMPLE_AUDIO_VOLUME_SET_MUTE, ctypes.c_long, [wintypes.BOOL, ctypes.c_void_p])(volume, requested, None)), "ISimpleAudioVolume.SetMute")
         confirmed = wintypes.BOOL()
         _check(int(get_mute(volume, ctypes.byref(confirmed))), "ISimpleAudioVolume.GetMute")
-        if bool(confirmed.value) != target:
+        if bool(confirmed.value) != requested:
             raise CoreAudioError("The application audio session did not confirm its mute state.")
-        return target
+        return requested
 
     return bool(_with_application_session(endpoint_id, executable_path, toggle))
 
 
+@logged_operation
 def keep_endpoint_active(endpoint_id: str, stop_event: object, poll_seconds: float = 0.1, display_name: str | None = None) -> None:
     """Render silence to one endpoint until ``stop_event`` is signalled.
 

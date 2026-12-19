@@ -3,6 +3,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
+import itertools
+from functools import wraps
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -18,6 +21,37 @@ _HANDLER_MARKER = "_fensoundswitch_managed_handler"
 _CONFIGURATION_LOCK = threading.Lock()
 _BASE_LOGGER = logging.getLogger(LOGGER_NAME)
 _BASE_LOGGER.addHandler(logging.NullHandler())
+_OPERATION_IDS = itertools.count(1)
+
+
+def logged_operation(function):
+    """Trace operational boundaries without serializing arguments or results."""
+    logger = get_logger(function.__module__)
+
+    def emit(level: int, message: str, *values: object) -> None:
+        try:
+            logger.log(level, message, *values)
+        except Exception:
+            # A diagnostic handler failure must not change a hardware operation.
+            pass
+
+    @wraps(function)
+    def traced(*args, **kwargs):
+        operation_id = next(_OPERATION_IDS)
+        started = time.monotonic()
+        emit(logging.INFO, 'Operation started: id=%d operation=%s.', operation_id, function.__qualname__)
+        try:
+            result = function(*args, **kwargs)
+        except Exception as exc:
+            emit(logging.WARNING, 'Operation failed: id=%d operation=%s elapsed_ms=%.1f error=%s.',
+                 operation_id, function.__qualname__, (time.monotonic() - started) * 1000, type(exc).__name__)
+            raise
+        count = len(result) if type(result) in (list, tuple) else None
+        emit(logging.INFO, 'Operation completed: id=%d operation=%s elapsed_ms=%.1f result_type=%s count=%s.',
+             operation_id, function.__qualname__, (time.monotonic() - started) * 1000, type(result).__name__, count)
+        return result
+
+    return traced
 
 
 def get_logger(component: str) -> logging.Logger:

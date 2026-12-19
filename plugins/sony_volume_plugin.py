@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import http.client
 import json
 import os
@@ -243,9 +245,11 @@ class SonyVolumePlugin(AvrFeaturePlugin):
             return False, "Configure a Sony network AVR in Integrations."
         return True, None
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return
 
@@ -273,11 +277,13 @@ class SonyVolumePlugin(AvrFeaturePlugin):
         if action_id == AVR_MUTE_ACTION and self._read_mute_locked() is not True:
             raise SonyError("The receiver did not confirm its main-zone mute state.")
 
+    @logged_operation
     def read_volume(self) -> int:
         with self._lock:
             value, volume_range = self._read_volume_locked()
             return volume_range.to_percent(value)
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         with self._lock:
             _, volume_range = self._read_volume_locked()
@@ -287,6 +293,7 @@ class SonyVolumePlugin(AvrFeaturePlugin):
             value, confirmed_range = self._read_volume_locked()
             return confirmed_range.to_percent(value)
 
+    @logged_operation
     def write_volume_fast(self, target_volume: int) -> None:
         with self._lock:
             volume_range = self._volume_range
@@ -299,6 +306,25 @@ class SonyVolumePlugin(AvrFeaturePlugin):
             if not isinstance(result, list):
                 raise SonyError("The receiver returned an invalid set-volume response.")
 
+    @logged_operation
+    def read_mute(self) -> bool:
+        with self._lock:
+            return self._read_mute_locked()
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        if type(muted) is not bool:
+            raise ValueError("Mute state must be boolean.")
+        with self._lock:
+            result = self._request_locked("setAudioMute", [{"output": MAIN_ZONE_OUTPUT, "mute": "on" if muted else "off"}])
+            if not isinstance(result, list):
+                raise SonyError("The receiver returned an invalid set-mute response.")
+            confirmed = self._read_mute_locked()
+            if confirmed is not muted:
+                raise SonyError("The receiver did not confirm its mute state.")
+            return confirmed
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         with self._lock:
             muted = self._read_mute_locked()

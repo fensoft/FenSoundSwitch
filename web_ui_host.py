@@ -35,7 +35,7 @@ REQUEST_TIMEOUT_SECONDS = 8.0
 PIPE_PATTERN = re.compile(r"^\\\\\.\\pipe\\[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 METHOD_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+){0,7}$")
 ASSET_ROOT = Path(__file__).resolve().with_name("web")
-ASSET_NAMES = frozenset(("index.html", "app.css", "i18n.js", "app.js"))
+ASSET_NAMES = frozenset(("index.html", "app.css", "i18n.js", "routes.js", "app.js"))
 WINDOW_ICON_PATH = Path(__file__).resolve().with_name("FenSoundSwitch.ico")
 AUTHKEY_ENVIRONMENT_VARIABLE = "FENSOUNDSWITCH_PRESENTATION_AUTHKEY"
 
@@ -102,6 +102,7 @@ def render_document(*, allow_native_bridge: bool = False) -> str:
     script = "\n".join(
         (
             resolve_asset("i18n.js").read_text(encoding="utf-8"),
+            resolve_asset("routes.js").read_text(encoding="utf-8"),
             resolve_asset("app.js").read_text(encoding="utf-8"),
         )
     )
@@ -113,6 +114,7 @@ def render_document(*, allow_native_bridge: bool = False) -> str:
     html = html.replace("script-src 'self'", f"script-src 'sha256-{digest(script)}'")
     html = html.replace('  <link rel="stylesheet" href="app.css">', f"  <style>{css}</style>")
     html = html.replace('  <script src="i18n.js" defer></script>', "")
+    html = html.replace('  <script src="routes.js" defer></script>', "")
     html = html.replace('  <script src="app.js" defer></script>', "")
     html = html.replace("</body>", f"  <script>{script}</script>\n</body>")
     if allow_native_bridge:

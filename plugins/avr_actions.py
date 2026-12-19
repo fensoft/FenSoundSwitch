@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 from collections.abc import Callable, Iterable, Mapping
 
 from plugin_api import SlotAction, plugin_ui_document, plugin_ui_result
@@ -98,6 +100,7 @@ class AvrActions:
             return "Not configured"
         return f"{plugin.slot_summary(action_id, values)} ({plugin.name})"
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         plugin, values = self._resolve(action_id, parameters)
         plugin.run_slot(action_id, values)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import ctypes
 import os
 import re
@@ -1070,6 +1072,7 @@ class DisplayChangeListener:
     def is_active(self) -> bool:
         return self._active.is_set()
 
+    @logged_operation
     def start(self, timeout: float = START_TIMEOUT_SECONDS) -> None:
         if timeout <= 0:
             raise ValueError("Display-listener start timeout must be positive.")
@@ -1090,6 +1093,7 @@ class DisplayChangeListener:
         if self._hwnd is not None:
             user32.PostMessageW(self._hwnd, WM_DISPLAY_LISTENER_EXIT, 0, 0)
 
+    @logged_operation
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
         if timeout < 0:
             raise ValueError("Display-listener stop timeout cannot be negative.")
@@ -1285,6 +1289,7 @@ class TrayIconController:
     def is_visible(self) -> bool:
         return self._icon_visible
 
+    @logged_operation
     def start(self, timeout: float = START_TIMEOUT_SECONDS) -> None:
         if timeout <= 0:
             raise ValueError("Tray start timeout must be positive.")
@@ -1344,6 +1349,7 @@ class TrayIconController:
         if self._hwnd is not None:
             user32.PostMessageW(self._hwnd, WM_TRAY_EXIT, 0, 0)
 
+    @logged_operation
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
         if timeout < 0:
             raise ValueError("Tray stop timeout cannot be negative.")
@@ -1677,6 +1683,7 @@ class GlobalVolumeKeyListener:
         with self._step_lock:
             return self._step
 
+    @logged_operation
     def start(self, timeout: float = START_TIMEOUT_SECONDS) -> None:
         if timeout <= 0:
             raise ValueError("Keyboard-hook start timeout must be positive.")
@@ -1695,6 +1702,7 @@ class GlobalVolumeKeyListener:
         if self._hook_thread_id:
             user32.PostThreadMessageW(self._hook_thread_id, WM_QUIT, 0, 0)
 
+    @logged_operation
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
         if timeout < 0:
             raise ValueError("Keyboard-hook stop timeout cannot be negative.")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import json
 import threading
 from typing import Mapping
@@ -291,6 +293,7 @@ class DdcInputSourcePlugin:
         finally:
             self._operation_lock.release()
 
+    @logged_operation
     def run_slot(self, action_id: str, parameters: Mapping[str, object]) -> None:
         if action_id != ACTION_ID:
             raise ValueError(f"Unknown DDC monitor input action {action_id!r}.")

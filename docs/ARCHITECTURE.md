@@ -157,6 +157,48 @@ with monitor_ref.monitor:
 
 Application code never touches a raw physical-monitor handle; the dependency owns the wrapper and handle lifetime. Keep application calls inside the existing context-manager boundary, but do not assume that leaving the context itself destroys the pinned Windows backend's retained handle.
 
+### Independent route audio activity metering
+
+Schema 14 persists route-owned `audio_level_source`: `"auto"`, `"off"`, or
+`{"endpoint_id": "...", "display_name": "HDMI"}`. Older records inherit the
+embedded `mqtt_sync.audio_level_source` (or `"auto"` for enabled MQTT); routes
+without MQTT default to `"off"`. Loading never rewrites settings. The next save
+upgrades the schema; disabling MQTT preserves the source. Legacy MQTT topics
+remain unchanged. GUI source enumeration uses a read-only background worker and
+returns via the Tk queue. Missing saved sources remain selectable.
+
+`route_audio_level.py` owns a monotonic 10-second rolling sampled maximum and
+a cancellable `route-audio-level` daemon for each supported route, even without MQTT.
+The manager owns the sampler, caches its percentage with a three-second expiry,
+and forwards the same sample to optional MQTT sync (no duplicate sampler).
+Rebuild/shutdown detach sampler identities before stopping workers so late
+callbacks cannot update a replacement route. It samples about every 50 ms and
+rounds percentages to integers (half up). Increases publish immediately;
+decreases publish only when `new * 100 <= last_sent * 95`. Other changes hold
+the last accepted value. A one-second heartbeat repeats that held value so
+the three-second UI/HA expiry still detects stopped workers. Availability
+changes bypass the filter, and recovery starts with a fresh measurement.
+Errors clear history and publish unavailability; shutdown cancels before MQTT
+teardown. This worker never enters the DDC/control slot and never writes audio.
+Core Audio `IAudioMeterInformation` is activated on the exact endpoint, or
+queried on the exact unique application session. Windows soundcard and capture
+providers resolve their own fixed/default/voice endpoint; a changed default
+invalidates the previous peak. Other providers require an explicit render
+endpoint rather than guessing a default or treating configured volume as sound.
+
+The sensor uses `<route-base>/audio_level/state` (0–100 percent, QoS 0,
+unretained) and `<route-base>/audio_level/availability` (QoS 1, retained).
+Home Assistant sensor discovery is retained with `expire_after: 3`; it is
+removed with route discovery or when disabled. Reconnect starts unavailable
+until a new sample publication, not a replay of a cached value. No extra
+command topic exists and sensor availability is independent of control readiness.
+Samples are not logged individually; availability transitions are logged.
+
+The reading is digital peak amplitude, not RMS, LUFS or acoustic dB SPL.
+Windows endpoint metering precedes master attenuation, software metering cannot
+observe exclusive-mode streams, and periodic sampling can miss brief peaks.
+All automated tests mock COM, endpoint enumeration, timers and MQTT clients.
+
 ### Shared AVR automation features
 
 `plugins/avr_base.py` defines `AvrFeaturePlugin`, the abstract feature contract
@@ -338,7 +380,17 @@ Minimizing a visible Tk window schedules an idle check and withdraws it only if 
 
 ## Frontend and overlay
 
-The control window is vertically resizable with a DPI-scaled 900-logical-pixel minimum width. Its persistent sidebar switches among Routes, Automations, Integrations, Appearance, Settings, Diagnostics, and About. Routes presents live route cards and the six-step route wizard. Automations owns trigger and ordered-step composition. Integrations owns reusable MQTT profiles and plugin-wide setup. Appearance owns overlay preview, renderer selection, and renderer settings; its Test action sends two synthetic `VolumeStatus` rows at 30% and 70% through the same selection and `show_statuses` path as live routed updates. Settings owns startup, language, and configuration archives. The packaged `web/i18n.js` catalog provides English, German, Spanish, French, and Italian command-center text with English fallback; hardware names, user text, raw diagnostics, and unknown external-plugin strings remain opaque. Unmapped pages do not participate in keyboard traversal. Tray Refresh remains the explicit status rediscovery action; the main window has no Refresh button.
+Operational diagnostics use a shared `logged_operation` wrapper at I/O and
+lifecycle boundaries. Each invocation logs a correlation ID, operation name,
+elapsed time, completion/failure, and result type/count, without serializing
+arguments, returned objects, or exception messages. Additional DDC logs include
+transient display index, target/readback values, input IDs, and selection status;
+monitor serials, raw capability strings, credentials and HTTP bodies are excluded.
+Tracing does not perform additional hardware reads, retry failed operations, or
+log idle GUI/message-loop ticks. Rotating-file retention remains bounded to the
+existing 512 KiB active file and two backups.
+
+The control window is vertically resizable with a DPI-scaled 900-logical-pixel minimum width. Its persistent sidebar switches among Routes, Automations, Integrations, Appearance, Settings, Diagnostics, and About. Routes presents live route cards and the route wizard with optional MQTT sync. Automations owns trigger and ordered-step composition. Integrations owns reusable MQTT profiles and plugin-wide setup. Appearance owns overlay preview, renderer selection, and renderer settings; its Test action sends two synthetic `VolumeStatus` rows at 30% and 70% through the same selection and `show_statuses` path as live routed updates. Settings owns startup, language, and configuration archives. The packaged `web/i18n.js` catalog provides English, German, Spanish, French, and Italian command-center text with English fallback; hardware names, user text, raw diagnostics, and unknown external-plugin strings remain opaque. Unmapped pages do not participate in keyboard traversal. Tray Refresh remains the explicit status rediscovery action; the main window has no Refresh button.
 
 Widget state derives from `_busy`, monitor availability, confirmed volume, display-listener liveness, and topology validity. During a valid active write the volume controls remain enabled so a new last target can be queued.
 
@@ -380,7 +432,7 @@ It inherits the current user's filesystem permissions. The schema is:
 
 ```json
 {
-  "schema_version": 12,
+  "schema_version": 14,
   "ui_language": "auto",
   "change_speed": "medium",
   "selected_monitor": {
@@ -399,7 +451,7 @@ It inherits the current user's filesystem permissions. The schema is:
 
 The monitor-selection loader accepts the old unversioned description/ordinal shape for safe one-time promotion, rejects boolean ordinals, and treats missing files, I/O failures, invalid JSON, non-object roots, unknown versions, and invalid nested data as no selection. Change speed is an independent top-level preference: missing or invalid values default to `slow`, and valid values are `slow`, `medium`, and `fast`.
 
-Route, signal, and language persistence uses schema version 12. `ui_language` stores `auto`, `en`, `de`, `es`, `fr`, or `it`; automatic mode resolves the Windows user locale's primary language and falls back to English. Each ordered `volume_routes` record has a stable `route_id`, a validated user-defined `name`, a presentation-only type enum, and JSON input/output endpoints. Older records default safely to `other`. Each ordered `action_signals` record has a stable ID, validated name, app-start/keyboard/tray/plugin triggers, and one to 32 ordered plugin-action or bounded wait slots. MQTT profiles are plugin-owned JSON and are referenced by stable IDs from routes and triggers. Schema-v6 route records are read safely with a deterministic `<input ID> to <output ID>` name and are upgraded only when settings are next saved, preserving unrelated settings. Route names identify independent output instances in the Routes table, status messages, and all overlay rows.
+Route, signal, and language persistence uses schema version 14. `ui_language` stores `auto`, `en`, `de`, `es`, `fr`, or `it`; automatic mode resolves the Windows user locale's primary language and falls back to English. Each ordered `volume_routes` record has a stable `route_id`, a validated user-defined `name`, a presentation-only type enum, and JSON input/output endpoints. Older records default safely to `other`. Each ordered `action_signals` record has a stable ID, validated name, app-start/keyboard/tray/plugin triggers, and one to 32 ordered plugin-action or bounded wait slots. MQTT profiles are plugin-owned JSON and are referenced by stable IDs from routes and triggers. Schema-v6 route records are read safely with a deterministic `<input ID> to <output ID>` name and are upgraded only when settings are next saved, preserving unrelated settings. Route names identify independent output instances in the Routes table, status messages, and all overlay rows.
 
 The monitor's actual volume is external mutable hardware state, not app storage. The app reads it after discovery or selection and never backs it up or restores it on exit.
 
@@ -544,3 +596,80 @@ Updater tests mock HTTPS, release metadata, downloads, and Windows Installer lau
 - Keep `FenSoundSwitch.ico`, `theme.APP_ICON_PATH`, and both Nuitka icon flags synchronized.
 - Do not treat generated egg-info, `dist\`, or `__pycache__\` as authoritative source.
 - Do not document APIs, services, authentication, databases, health probes, hotplug polling, machine-wide startup, signing, or deployment automation unless they are actually implemented.
+
+
+### Independent route MQTT sync (schema 13)
+
+A route may use `{"plugin_id": "", "parameters": {}}` as its input, meaning no
+local input binding, while its output remains mandatory. Optional `mqtt_sync`
+contains the existing MQTT route parameters (`profile_id`, `ha_name`, `ha_id`,
+`max_value`). Old `input.plugin_id == "mqtt"` routes migrate to empty input and
+`mqtt_sync` on load, without writing the file until an explicit save. Older inline
+broker parameters remain supported and retain their route-derived topic identity.
+
+For example, a route can persist:
+
+```json
+{
+  "route_id": "route-room",
+  "name": "Room",
+  "route_type": "avr",
+  "input": {"plugin_id": "", "parameters": {}},
+  "output": {"plugin_id": "onkyo-volume", "parameters": {"profile_id": "receiver"}},
+  "mqtt_sync": {"profile_id": "home", "ha_name": "Room", "ha_id": "room", "max_value": 100}
+}
+```
+
+The manager owns an independent MQTT instance per route. Callback delivery checks
+instance identity on Tk before queueing work; route rebuilds discard pending route
+commands. Broker failures do not remove the output provider or keyboard input.
+All hardware commands run on the existing serialized route worker. Explicit mute
+uses optional `read_mute()` / `set_mute(bool)` capabilities and validates readback;
+keyboard toggle remains a separate operation. DDC and other outputs without reliable
+mute do not advertise an MQTT mute switch.
+
+For base `<topic_prefix>/<ha_id>` (legacy inline routes use the route token):
+
+| Topic suffix | Direction | Payload |
+| --- | --- | --- |
+| `/command` | To route | Integer volume, 0 through configured maximum |
+| `/volume_delta/set` | To route | `up` or `down` (one percentage point) |
+| `/mute/set` | To route | `ON` or `OFF`, when supported |
+| `/volume/state` | From route | Confirmed integer volume |
+| `/mute/state` | From route | Confirmed `ON` or `OFF` |
+| `/availability` | From route | `online` or `offline` |
+| `/mute/availability` | From route | Whether mute state is known |
+
+Discovery and state are retained; commands must not be retained. Unsupported,
+malformed, oversized and retained commands are ignored. Separate command/state
+topics prevent feedback loops. An offline Last Will handles lost connections.
+Reconnect republishes still-valid confirmed state; failures invalidate the cache.
+No continuous device polling is added: feedback reflects application reads and
+confirmed actions, not immediate detection of changes made by another controller.
+
+MQTT commands use a bounded FIFO shared across volume, delta and mute so arrival
+order is retained. Relative increases obey the MQTT maximum in the serialized
+worker without lowering an already higher volume. Watchdog timeouts mark MQTT
+unavailable immediately, and fast-write estimates require readback before they
+can be published as confirmed state. Discovery removal is best effort when a
+broker is disconnected; stale Home Assistant entities may require manual removal.
+
+### Route list/detail workspace
+
+`web/routes.js` is packaged and inlined alongside `i18n.js` and `app.js` by
+`web_ui_host.py`; the child still has no direct hardware access or HTTP server.
+Drafts are keyed by saved route ID or a temporary creation ID. Polled snapshots
+update list/status/meter nodes without remounting an active form. Endpoint
+requests carry per-draft revision guards; stale/disposed replies are ignored.
+Save validates both endpoint parameter sets through the primary and freezes
+that draft's controls until completion. A failed post-save snapshot never turns
+a successful creation back into an unsaved draft. The local meter reads only
+cached manager samples, not COM from Tk or JavaScript.
+
+Hardware-free browser checks: create a preview copy of `web/index.html` under
+`work/`, point its asset paths to `../web/`, and load
+`../tests/route_workspace_browser.js` before the application scripts. In that
+mock-only page, run `runRouteWorkspaceChecks()` to check draft persistence,
+empty input, MQTT-independent sources, save retries/frozen controls, stale
+endpoint responses, duplication and missing-meter state. Never inject this
+fixture into a live application session.

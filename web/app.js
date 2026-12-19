@@ -46,7 +46,10 @@ function optionText(field, option) {
   const key = safeText(field.key || field.id);
   const baseKey = key.split("__").at(-1);
   const endpointId = option.value && typeof option.value === "object" ? safeText(option.value.endpoint_id) : "";
-  const isTranslatedEnum = baseKey === "route_type" || baseKey === "mode" || baseKey === "startup_input" || (baseKey === "endpoint" && endpointId.startsWith("fensoundswitch:"));
+  const isTranslatedEnum = baseKey === "route_type" || baseKey === "mode" || baseKey === "startup_input"
+    || (baseKey === "mqtt_audio_level_source" && typeof option.value === "string")
+    || (baseKey === "input_id" && option.value === "")
+    || (baseKey === "endpoint" && endpointId.startsWith("fensoundswitch:"));
   return isTranslatedEnum ? sourceText(label) : label;
 }
 function applyLanguage() {
@@ -147,6 +150,7 @@ async function pollSnapshot() {
     setConnection("offline", t("common.disconnected"));
     showNotice(sourceText(safeText(error.message, t("error.connection"))), true, true);
     if (!state.snapshot) renderError(t("error.connect"));
+    if (state.page === "routes" && routeWorkspace.mounted) updateRouteLiveState(routeWorkspace.mounted);
   } finally {
     state.polling = false;
     window.setTimeout(pollSnapshot, state.failures ? 3000 : 900);
@@ -194,25 +198,7 @@ function automationIcon(kind, iconData = "") {
   return element("span", { class: `slot-icon${kind === "application" ? " app-icon" : ""}`, "aria-hidden": "true" });
 }
 
-function renderRoutes() {
-  const routes = safeArray(state.snapshot.routes);
-  if (!routes.length) { content.replaceChildren(emptyState("⇄", t("route.emptyTitle"), t("route.emptyBody"), t("route.create"), openRouteWizard)); return; }
-  const grid = element("div", { class: "card-grid" });
-  for (const route of routes) {
-    const id = safeText(route.id);
-    const edit = element("button", { class: "text-button", type: "button", text: t("common.configure"), onclick: () => openEntityEditor("route", route) });
-    const remove = element("button", { class: "text-button", type: "button", text: t("common.remove"), onclick: () => confirmAction(t("route.removeTitle"), t("route.removeMessage", { name: safeText(route.name, t("route.unnamed")) }), "route.delete", { id }) });
-    const flow = element("div", { class: "route-flow" }, [
-      endpoint(t("route.input"), route.input), element("span", { class: "route-arrow", "aria-hidden": "true", text: "↓" }), endpoint(t("route.output"), route.output)
-    ]);
-    const card = element("article", { class: "card" }, [
-      element("div", { class: "card-body" }, [element("div", { class: "card-header" }, [element("div", {}, [element("h3", { text: safeText(route.name, t("route.unnamed")) }), element("p", { class: "muted", text: sourceText(safeText(route.description, t("route.description"))) })]), element("div", { class: "card-actions" }, [edit, remove])]), flow]),
-      element("footer", { class: "card-footer" }, [element("span", { class: "muted", text: sourceText(safeText(route.summary, t("common.ready"))) }), badge(route.enabled === false ? t("common.disabled") : t("common.active"), route.enabled === false ? "muted" : "")])
-    ]);
-    grid.append(card);
-  }
-  content.replaceChildren(grid);
-}
+function renderRoutes() { renderRouteWorkspace(); }
 
 function openRouteWizard() {
   state.editor = { kind: "route-wizard", step: 0, values: { name: "", route_type: "other", input_id: "", input_parameters: {}, provider_id: "", output_parameters: {} }, documents: {} };
@@ -229,7 +215,7 @@ function routeWizardFields() {
 async function loadRouteWizardDocument(endpoint) {
   const wizard = state.editor;
   const pluginId = endpoint === "input" ? wizard.values.input_id : wizard.values.provider_id;
-  if (!pluginId) return null;
+  if (!pluginId) { wizard.documents[endpoint] = null; return null; }
   const result = await nativeRequest("route.endpoint-form", { endpoint, plugin_id: pluginId, parameters: wizard.values[`${endpoint}_parameters`] || {} });
   wizard.documents[endpoint] = result?.document || null;
   const automatic = safeArray(wizard.documents[endpoint]?.actions).find(action => action.kind === "action" && action.auto === true);
@@ -258,19 +244,55 @@ async function invokeRouteWizardAction(endpoint, actionId, button) {
   }
 }
 
+async function refreshAudioLevelSources(input) {
+  if (!input.isConnected) return;
+  const editor = state.editor;
+  let result = await nativeRequest('route.audio-sources', {refresh: true});
+  for (let attempt = 0; result?.state === 'loading' && attempt < 20; attempt++) {
+    await new Promise(resolve => window.setTimeout(resolve, 250));
+    if (!input.isConnected || state.editor !== editor) return;
+    result = await nativeRequest('route.audio-sources', {});
+  }
+  if (!input.isConnected || state.editor !== editor) return;
+  if (result?.state !== 'ready') throw new Error(sourceText('Audio sources unavailable. Try Refresh.'));
+  const current = JSON.parse(input.value || '"auto"');
+  const options = [{value: 'auto', label: 'Automatic (route audio source)'}, {value: 'off', label: 'Disabled'}, ...safeArray(result.options)];
+  if (current && typeof current === 'object' && !options.some(option => JSON.stringify(option.value) === JSON.stringify(current))) {
+    options.push({value: current, label: safeText(current.display_name, 'Saved source')});
+  }
+  input._allOptions = options;
+  input._renderOptions('');
+}
+
+function attachAudioLevelSources(container) {
+  const input = container.querySelector('[name="mqtt_audio_level_source"]');
+  if (!input) return;
+  const button = element('button', {type: 'button', class: 'secondary', text: sourceText('Refresh audio sources')});
+  const note = element('p', {class: 'muted', text: sourceText('Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.')});
+  input.closest('.field').append(button, note);
+  const refresh = async () => {
+    button.disabled = true;
+    try { await refreshAudioLevelSources(input); }
+    catch (error) { if (input.isConnected) note.textContent = safeText(error.message); }
+    finally { button.disabled = false; }
+  };
+  button.addEventListener('click', refresh);
+  refresh();
+}
+
 function renderRouteWizard() {
   const wizard = state.editor;
-  const labels = ["wizard.name", "wizard.type", "wizard.inputPlugin", "wizard.inputConfig", "wizard.outputPlugin", "wizard.outputConfig"];
+  const labels = ["wizard.name", "wizard.type", "wizard.inputPlugin", "wizard.inputConfig", "wizard.outputPlugin", "wizard.outputConfig", "MQTT sync"];
   const fields = routeWizardFields();
-  document.querySelector("#editor-kicker").textContent = t("wizard.step", { current: wizard.step + 1, total: 6 });
-  document.querySelector("#editor-title").textContent = t(labels[wizard.step]);
+  document.querySelector("#editor-kicker").textContent = t("wizard.step", { current: wizard.step + 1, total: 7 });
+  document.querySelector("#editor-title").textContent = (wizard.step === 6 ? sourceText("MQTT sync") : t(labels[wizard.step]));
   const description = document.querySelector("#editor-description");
   description.textContent = ""; description.hidden = true;
   const container = document.querySelector("#editor-fields"); container.replaceChildren();
   const back = document.querySelector("#editor-back"); back.hidden = wizard.step === 0;
   const save = document.querySelector("#editor-save");
   save.hidden = wizard.step === 2 || wizard.step === 4;
-  save.textContent = wizard.step === 5 ? t("route.create") : t("wizard.next");
+  save.textContent = wizard.step === 6 ? t("route.create") : t("wizard.next");
   if (wizard.step === 0 && fields.name) container.append(renderField(fields.name, wizard.values.name));
   if (wizard.step === 1 && fields.type) container.append(renderField(fields.type, wizard.values.route_type));
   if (wizard.step === 2 || wizard.step === 4) {
@@ -283,7 +305,7 @@ function renderRouteWizard() {
           wizard.values[endpoint === "input" ? "input_id" : "provider_id"] = safeText(option.value);
           wizard.values[`${endpoint}_parameters`] = {};
           await loadRouteWizardDocument(endpoint);
-          wizard.step += 1; renderRouteWizard();
+          wizard.step += endpoint === "input" && !wizard.values.input_id ? 2 : 1; renderRouteWizard();
         } catch (error) {
           const target = document.querySelector("#editor-error");
           target.textContent = sourceText(safeText(error.message, t("error.pluginConfig"))); target.hidden = false; target.focus();
@@ -330,6 +352,15 @@ function renderRouteWizard() {
       }
     } else container.append(element("p", { class: "muted", text: t("wizard.none") }));
   }
+  if (wizard.step === 6) {
+    const mqttFields = safeArray(state.snapshot?.forms?.route?.fields).filter(field => field.key.startsWith("mqtt_"));
+    wizard.values.mqtt_ha_name ??= wizard.values.name;
+    wizard.values.mqtt_ha_id ??= homeAssistantId(wizard.values.name);
+    for (const field of mqttFields) container.append(renderField(field, wizard.values[field.key]));
+    attachAudioLevelSources(container);
+    syncConditionalFields(container);
+    for (const controller of container.querySelectorAll('input[type="checkbox"], select')) controller.addEventListener("change", () => syncConditionalFields(container));
+  }
   document.querySelector("#editor-error").hidden = true;
   window.setTimeout(() => container.querySelector("input, select, textarea")?.focus(), 0);
 }
@@ -349,7 +380,8 @@ async function advanceRouteWizard() {
   if (wizard.step === 4) { wizard.values.provider_id = safeText(values.provider_id); wizard.values.output_parameters = {}; await loadRouteWizardDocument("output"); }
   if (wizard.step === 3) wizard.values.input_parameters = values;
   if (wizard.step === 5) wizard.values.output_parameters = values;
-  if (wizard.step === 5) {
+  if (wizard.step === 6) {
+    Object.assign(wizard.values, values);
     await nativeRequest("route.save", { values: wizard.values });
     editorDialog.close(); state.editor = null; state.revision = -1; await pollSnapshot();
     return;
@@ -677,6 +709,28 @@ function openEntityEditor(kind, entity) {
   syncConditionalFields(container);
   for (const controller of container.querySelectorAll('input[type="checkbox"], select')) controller.addEventListener("change", () => syncConditionalFields(container));
   if (kind === "route") {
+    attachAudioLevelSources(container);
+    const inputSelector = container.querySelector('[name="input_id"]');
+    let inputRevision = 0;
+    inputSelector?.addEventListener("change", async () => {
+      const revision = ++inputRevision;
+      const pluginId = inputSelector.value;
+      for (const input of container.querySelectorAll('[name^="input__"]')) input.closest('.field, .check-field')?.remove();
+      const save = document.querySelector('#editor-save');
+      save.disabled = true;
+      try {
+        const result = pluginId ? await nativeRequest('route.endpoint-form', {endpoint: 'input', plugin_id: pluginId, parameters: {}}) : null;
+        if (revision !== inputRevision) return;
+        for (const field of safeArray(result?.document?.fields)) {
+          container.append(renderField({...field, key: `input__${field.id}`, type: {integer: 'number', choice: 'select'}[field.type] || field.type}, field.value));
+        }
+      } catch (error) {
+        const target = document.querySelector('#editor-error');
+        target.textContent = sourceText(safeText(error.message)); target.hidden = false;
+      } finally {
+        if (revision === inputRevision) save.disabled = false;
+      }
+    });
     const actions = safeArray(entity?.endpoint_actions);
     if (actions.length) {
       const buttons = element("div", { class: "button-row" });
@@ -1215,7 +1269,7 @@ async function importConfiguration() {
 
 document.querySelector("#navigation").addEventListener("click", event => { const button = event.target.closest("[data-page]"); if (button) switchPage(button.dataset.page); });
 document.querySelector(".diagnostics-link").addEventListener("click", () => switchPage("diagnostics"));
-primaryAction.addEventListener("click", () => { if (state.page === "routes") openRouteWizard(); else if (state.page === "actions") openEntityEditor("signal", null); });
+primaryAction.addEventListener("click", () => { if (state.page === "routes") openRouteWorkspace(); else if (state.page === "actions") openEntityEditor("signal", null); });
 editorForm.addEventListener("submit", saveEditor);
 slotForm.addEventListener("submit", saveSlotEditor);
 mqttProfileForm.addEventListener("submit", saveMqttProfile);
@@ -1232,7 +1286,12 @@ document.querySelector("#slot-refresh").addEventListener("click", refreshSlotEdi
 for (const button of document.querySelectorAll("#editor-close, #editor-cancel")) button.addEventListener("click", () => { editorDialog.close("cancel"); state.editor = null; });
 document.querySelector("#editor-back").addEventListener("click", () => {
   if (state.editor?.kind !== "route-wizard" || state.editor.step === 0) return;
-  state.editor.step -= 1;
+  const wizard = state.editor;
+  const values = collectEditorValues();
+  if (wizard.step === 6) Object.assign(wizard.values, values);
+  if (wizard.step === 5) wizard.values.output_parameters = values;
+  if (wizard.step === 3) wizard.values.input_parameters = values;
+  wizard.step -= wizard.step === 4 && !wizard.values.input_id ? 2 : 1;
   renderRouteWizard();
 });
 for (const button of document.querySelectorAll("#slot-close, #slot-cancel")) button.addEventListener("click", () => { slotDialog.close("cancel"); state.slotEditor = null; });

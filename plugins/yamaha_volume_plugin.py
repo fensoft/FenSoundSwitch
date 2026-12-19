@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from diagnostics import logged_operation
+
 import ipaddress
 import json
 import os
@@ -266,9 +268,11 @@ class YamahaVolumePlugin(AvrFeaturePlugin):
             return False, "Configure a Yamaha YNCA receiver in Integrations."
         return True, None
 
+    @logged_operation
     def activate_volume_provider(self) -> None:
         return
 
+    @logged_operation
     def deactivate_volume_provider(self) -> None:
         return
 
@@ -295,20 +299,40 @@ class YamahaVolumePlugin(AvrFeaturePlugin):
         if action_id == AVR_MUTE_ACTION and self._request_mute_locked((b"@MAIN:MUTE=?\r\n",)) is not True:
             raise YamahaError("The receiver did not confirm its main-zone mute state.")
 
+    @logged_operation
     def read_volume(self) -> int:
         with self._lock:
             return YNCA_MAIN_ZONE_PROFILE.to_percent(self._request_volume_locked((_volume_command(),)))
 
+    @logged_operation
     def write_volume(self, target_volume: int) -> int:
         value_db = YNCA_MAIN_ZONE_PROFILE.from_percent(target_volume)
         with self._lock:
             # A YNCA PUT need not notify when the value is unchanged, so read back explicitly.
             return YNCA_MAIN_ZONE_PROFILE.to_percent(self._request_volume_locked((_volume_command(value_db), _volume_command())))
 
+    @logged_operation
     def write_volume_fast(self, target_volume: int) -> None:
         value_db = YNCA_MAIN_ZONE_PROFILE.from_percent(target_volume)
         self._send_unconfirmed(_volume_command(value_db))
 
+    @logged_operation
+    def read_mute(self) -> bool:
+        with self._lock:
+            return self._request_mute_locked((b"@MAIN:MUTE=?\r\n",))
+
+    @logged_operation
+    def set_mute(self, muted: bool) -> bool:
+        if type(muted) is not bool:
+            raise ValueError("Mute state must be boolean.")
+        with self._lock:
+            self._send_unconfirmed(b"@MAIN:MUTE=On\r\n" if muted else b"@MAIN:MUTE=Off\r\n")
+            confirmed = self._request_mute_locked((b"@MAIN:MUTE=?\r\n",))
+            if confirmed is not muted:
+                raise YamahaError("The receiver did not confirm its mute state.")
+            return confirmed
+
+    @logged_operation
     def toggle_mute(self) -> bool:
         with self._lock:
             muted = self._request_mute_locked((b"@MAIN:MUTE=?\r\n",))

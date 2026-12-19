@@ -535,6 +535,8 @@ class PluginManager:
         on_route_key: Callable[[str, int, bool], None] | None = None,
         on_action_signals_changed: Callable[[], None] | None = None,
         on_route_mute: Callable[[str], None] | None = None,
+        on_route_set_mute: Callable[[str, bool], None] | None = None,
+        on_route_mqtt_command: Callable[[str, str, object, int], None] | None = None,
         *,
         hotkey_factory: Callable[..., PluginHotkeyController] = PluginHotkeyController,
         external_directories: Iterable[Path] | None = None,
@@ -556,6 +558,12 @@ class PluginManager:
         self._on_route_volume = on_route_volume or (lambda _route_id, _volume: None)
         self._on_route_key = on_route_key or (lambda _route_id, _delta, _pressed: None)
         self._on_route_mute = on_route_mute or (lambda _route_id: None)
+        self._on_route_set_mute = on_route_set_mute or (lambda _route_id, _muted: None)
+        self._on_route_mqtt_command = on_route_mqtt_command
+        self._route_mqtt_instances: dict[str, object] = {}
+        self._route_level_lock = threading.RLock()
+        self._route_level_instances: dict[str, object] = {}
+        self._route_levels: dict[str, tuple[float | None, float]] = {}
         self._on_action_signals_changed = on_action_signals_changed or (lambda: None)
         self._hotkey_factory = hotkey_factory
         self._external_directories = external_directories
@@ -809,7 +817,7 @@ class PluginManager:
 
     def remove_mqtt_profile(self, profile_id: str) -> bool:
         in_use = any(
-            route.input_id == "mqtt" and route.input.parameters.get("profile_id") == profile_id
+            (route.mqtt_sync or {}).get("profile_id") == profile_id or (route.input_id == "mqtt" and route.input.parameters.get("profile_id") == profile_id)
             for route in self._input_routes
         ) or any(
             trigger.plugin_id == "mqtt-input" and trigger.parameters.get("profile_id") == profile_id
@@ -1403,8 +1411,8 @@ class PluginManager:
         elif card_bottom > bottom:
             canvas.yview_moveto(max(0.0, (card_bottom - canvas.winfo_height()) / total_height))
 
-    def add_route(self, input_id: str, provider_id: str, name: str | None = None, input_parameters: dict[str, object] | None = None, output_parameters: dict[str, object] | None = None, route_type: str = "other") -> bool:
-        if not any(record.initialized and record.input_id == input_id for record in self._records):
+    def add_route(self, input_id: str, provider_id: str, name: str | None = None, input_parameters: dict[str, object] | None = None, output_parameters: dict[str, object] | None = None, route_type: str = "other", mqtt_sync: dict[str, object] | None = None, audio_level_source: object = None) -> bool:
+        if input_id and not any(record.initialized and record.input_id == input_id for record in self._records):
             self._notice("That input plugin is not ready.")
             return False
         record = self._records_by_id.get(provider_id)
@@ -1416,15 +1424,27 @@ class PluginManager:
             self._notice("Route name must be non-empty and at most 80 characters.")
             return False
         try:
-            route = VolumeRoute(f"route-{uuid.uuid4().hex}", route_name, RouteEndpoint(input_id, input_parameters or {}), RouteEndpoint(provider_id, output_parameters or {}), route_type)
+            route = VolumeRoute(f"route-{uuid.uuid4().hex}", route_name, RouteEndpoint(input_id, input_parameters or {}), RouteEndpoint(provider_id, output_parameters or {}), route_type, mqtt_sync, audio_level_source)
         except ValueError as exc:
             self._notice(str(exc))
             return False
         routes = self._input_routes + (route,)
         return self._save_routes(routes)
 
-    def update_route(self, route_id: str, input_id: str, provider_id: str, name: str, input_parameters: dict[str, object] | None = None, output_parameters: dict[str, object] | None = None, route_type: str = "other") -> bool:
-        if not any(record.initialized and record.input_id == input_id for record in self._records):
+    def duplicate_route(self, route_id: str) -> bool:
+        route = next((item for item in self._input_routes if item.route_id == route_id), None)
+        if route is None:
+            return False
+        sync = dict(route.mqtt_sync) if route.mqtt_sync is not None else None
+        if sync is not None and "ha_id" in sync:
+            sync["ha_id"] = f"{str(sync['ha_id'])[:40]}_{uuid.uuid4().hex[:8]}"
+            sync["ha_name"] = copied_route_name(str(sync.get("ha_name", route.name)))
+        return self.add_route(route.input_id, route.provider_id, copied_route_name(route.name),
+                              dict(route.input.parameters), dict(route.output.parameters), route.route_type,
+                              mqtt_sync=sync, audio_level_source=route.audio_level_source)
+
+    def update_route(self, route_id: str, input_id: str, provider_id: str, name: str, input_parameters: dict[str, object] | None = None, output_parameters: dict[str, object] | None = None, route_type: str = "other", mqtt_sync: dict[str, object] | None = None, audio_level_source: object = None) -> bool:
+        if input_id and not any(record.initialized and record.input_id == input_id for record in self._records):
             self._notice("That input plugin is not ready.")
             return False
         record = self._records_by_id.get(provider_id)
@@ -1436,7 +1456,7 @@ class PluginManager:
             self._notice("Route name must be non-empty and at most 80 characters.")
             return False
         try:
-            routes = tuple(VolumeRoute(route_id, route_name, RouteEndpoint(input_id, input_parameters or {}), RouteEndpoint(provider_id, output_parameters or {}), route_type) if route.route_id == route_id else route for route in self._input_routes)
+            routes = tuple(VolumeRoute(route_id, route_name, RouteEndpoint(input_id, input_parameters or {}), RouteEndpoint(provider_id, output_parameters or {}), route_type, mqtt_sync, audio_level_source if audio_level_source is not None else (mqtt_sync or {}).get('audio_level_source', route.audio_level_source)) if route.route_id == route_id else route for route in self._input_routes)
         except ValueError as exc:
             self._notice(str(exc))
             return False
@@ -1456,14 +1476,24 @@ class PluginManager:
 
     def _save_routes(self, routes: tuple[VolumeRoute, ...]) -> bool:
         mqtt_entities: set[tuple[object, object]] = set()
+        sync_parameters = []
         for route in routes:
-            if route.input_id != "mqtt" or "profile_id" not in route.input.parameters:
+            sync = route.mqtt_sync if route.mqtt_sync is not None else (route.input.parameters if route.input_id == "mqtt" else None)
+            if sync is None:
                 continue
-            identity = (route.input.parameters.get("profile_id"), route.input.parameters.get("ha_id"))
-            if identity in mqtt_entities:
-                self._notice("MQTT routes using the same configuration need unique Home Assistant IDs.")
-                return False
-            mqtt_entities.add(identity)
+            sync_parameters.append(sync)
+            if "profile_id" in sync:
+                identity = (sync.get("profile_id"), sync.get("ha_id"))
+                if identity in mqtt_entities:
+                    self._notice("MQTT routes using the same configuration need unique Home Assistant IDs.")
+                    return False
+                mqtt_entities.add(identity)
+        try:
+            for sync in sync_parameters:
+                self.validate_route_mqtt(sync)
+        except ValueError as exc:
+            self._notice(str(exc))
+            return False
         try:
             self._validate_route_hotkeys(routes)
         except ValueError as exc:
@@ -1482,8 +1512,98 @@ class PluginManager:
         return True
 
     def _input_label(self, input_id: str) -> str:
+        if not input_id:
+            return "None"
         record = next((record for record in self._records if record.initialized and record.input_id == input_id), None)
         return (record.input_name if record is not None else None) or input_id
+
+    def validate_route_mqtt(self, parameters: dict[str, object]) -> dict[str, object]:
+        record = self._records_by_id.get("mqtt-input")
+        if record is None or not record.initialized:
+            raise ValueError("MQTT integration is unavailable.")
+        from plugins.mqtt_input_plugin import validate_parameters
+        normalized = validate_parameters(parameters)
+        record.plugin._runtime_route_parameters(normalized)
+        return normalized
+
+    def _start_route_mqtt(self, route: VolumeRoute, provider: object, parameters: dict[str, object]) -> None:
+        record = self._records_by_id.get("mqtt-input")
+        if record is None or not record.initialized:
+            raise ValueError("MQTT integration is unavailable.")
+        sync = record.plugin.create_route_input(route.route_id, parameters)
+        sync.sync_enabled = True
+        # Metering belongs to the route, not to the MQTT connection.
+        sync.peak_reader = None
+        sync.parameters['audio_level_source'] = route.audio_level_source
+        sync.supports_mute = callable(getattr(provider, "read_mute", None)) and callable(getattr(provider, "set_mute", None))
+        # Check identity on Tk, not only on the network thread: replaced clients
+        # must not deliver already queued commands into a newly edited route.
+        def dispatch(callback: Callable, value: object) -> None:
+            def deliver() -> None:
+                if self._route_mqtt_instances.get(route.route_id) is sync:
+                    callback(route.route_id, value)
+                else:
+                    LOGGER.info('MQTT queued command discarded: route=%s replaced runtime.', route.route_id)
+            self._post_to_ui(deliver)
+        def command(kind: str, value: object, fallback: Callable) -> None:
+            if self._on_route_mqtt_command is None:
+                dispatch(fallback, value)
+            else:
+                dispatch(lambda route_id, item: self._on_route_mqtt_command(route_id, kind, item, int(sync.parameters['max_value'])), value)
+        sync.dispatch_volume = lambda _id, value: command('volume', value, self._on_route_volume)
+        sync.dispatch_delta = lambda _id, value: command('delta', value, self._on_route_input)
+        sync.dispatch_mute = lambda _id, value: command('mute', value, self._on_route_set_mute)
+        self._route_mqtt_instances[route.route_id] = sync
+        LOGGER.info('Route MQTT runtime starting: route=%s provider=%s mute_capable=%s.', route.route_id, type(provider).__name__, sync.supports_mute)
+        try:
+            sync.start()
+        except Exception:
+            self._route_mqtt_instances.pop(route.route_id, None)
+            sync.shutdown(0.0)
+            raise
+
+    def publish_route_state(self, route_id: str, *, volume: int | None = None, muted: bool | None = None, available: bool) -> None:
+        sync = self._route_mqtt_instances.get(route_id)
+        if sync is not None:
+            try:
+                sync.publish_state(volume=volume, muted=muted, available=available)
+            except Exception as exc:
+                LOGGER.warning("MQTT state publication failed (%s).", exc.__class__.__name__)
+
+    def _start_route_audio_level(self, route: VolumeRoute, provider: object) -> None:
+        from route_audio_level import AudioLevelSampler, make_peak_reader
+        reader = make_peak_reader(route.audio_level_source, provider)
+        if reader is None:
+            return
+        def publish(value: float | None) -> None:
+            # One lock establishes the cutoff before stopping/replacing a worker.
+            with self._route_level_lock:
+                if self._route_level_instances.get(route.route_id) is not sampler:
+                    return
+                self._route_levels[route.route_id] = (value, time.monotonic())
+                sync = self._route_mqtt_instances.get(route.route_id)
+                if sync is not None:
+                    sync.publish_audio_level(value)
+        sampler = AudioLevelSampler(reader, publish)
+        with self._route_level_lock:
+            self._route_level_instances[route.route_id] = sampler
+        sampler.start()
+
+    def _stop_route_audio_levels(self, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._route_level_lock:
+            previous, self._route_level_instances = self._route_level_instances, {}
+            self._route_levels = {}
+        stopped = True
+        for sampler in previous.values():
+            stopped = sampler.stop(max(0.0, deadline - time.monotonic())) and stopped
+        return stopped
+
+    def route_audio_level(self, route_id: str) -> dict[str, object]:
+        with self._route_level_lock:
+            value, sampled = self._route_levels.get(route_id, (None, 0.0))
+        available = value is not None and time.monotonic() - sampled < 3.0
+        return {'value': value if available else None, 'available': available}
 
     @staticmethod
     def _is_action_plugin(record: PluginRecord) -> bool:
@@ -1517,11 +1637,13 @@ class PluginManager:
             dispatch_route_volume=self._on_route_volume,
         )
         try:
+            LOGGER.info('Plugin initializing: plugin=%s.', record.plugin_id)
             record.plugin.initialize(host)
             record.initialized = True
             record.status = "Ready" if record.status in {"Not initialized", "Disabled"} else record.status
             self._initialize_shortcut_actions(record)
             self._initialize_slot_actions(record)
+            LOGGER.info('Plugin initialized: plugin=%s shortcuts=%d slots=%d.', record.plugin_id, len(record.shortcut_actions), len(record.slot_actions))
         except Exception as exc:
             record.status = translate_source(f"Initialization failed: {self._format_error(exc)}")
             LOGGER.error("Plugin initialization failed for %s (%s).", record.plugin_id, exc.__class__.__name__)
@@ -1680,6 +1802,8 @@ class PluginManager:
 
     def _rebuild_route_instances(self) -> None:
         """Construct fresh providers for every route; definitions are never shared."""
+        self._stop_route_audio_levels(0.0)
+        LOGGER.info('Route runtime rebuild starting: configured=%d.', len(self._input_routes))
         if self._hotkeys is not None:
             for binding_id in tuple(self._route_hotkeys):
                 try:
@@ -1702,10 +1826,18 @@ class PluginManager:
             except Exception:
                 pass
             previous_inputs.pop(route_id, None)
+        previous_mqtt, self._route_mqtt_instances = self._route_mqtt_instances, {}
+        for sync in previous_mqtt.values():
+            try:
+                sync.remove(max(0.0, input_stop_deadline - time.monotonic()))
+            except Exception:
+                pass
         mqtt_entities: set[tuple[object, object]] = set()
         for route in self._input_routes:
-            if route.input_id == "mqtt" and "profile_id" in route.input.parameters:
-                identity = (route.input.parameters.get("profile_id"), route.input.parameters.get("ha_id"))
+            sync_parameters = route.mqtt_sync if route.mqtt_sync is not None else (route.input.parameters if route.input_id == "mqtt" else None)
+            LOGGER.info('Route resolving: route=%s input=%s output=%s mqtt=%s.', route.route_id, route.input_id or 'none', route.provider_id, sync_parameters is not None)
+            if sync_parameters is not None and "profile_id" in sync_parameters:
+                identity = (sync_parameters.get("profile_id"), sync_parameters.get("ha_id"))
                 if identity in mqtt_entities:
                     self._notice(f"Route {route.name} is unavailable: duplicate MQTT Home Assistant ID.")
                     continue
@@ -1721,14 +1853,18 @@ class PluginManager:
                 None,
             )
             output_record = self._records_by_id.get(route.output.plugin_id)
-            if (input_record is None or not input_record.initialized or not callable(getattr(input_record.plugin, "create_input", None))
+            if ((bool(route.input_id) and (input_record is None or not input_record.initialized or not callable(getattr(input_record.plugin, "create_input", None))))
                     or output_record is None or not output_record.initialized or not callable(getattr(output_record.plugin, "create_output", None))):
+                LOGGER.warning('Route unavailable during rebuild: route=%s input_ready=%s output_ready=%s.',
+                               route.route_id, input_record is not None or not route.input_id, output_record is not None and output_record.initialized)
                 continue
             try:
-                input_record.plugin.create_input(route.input.parameters)
+                if input_record is not None:
+                    input_record.plugin.create_input(route.input.parameters)
                 provider = output_record.plugin.create_output(route.output.parameters)
                 self._route_instances[route.route_id] = provider
-                create_route_input = getattr(input_record.plugin, "create_route_input", None)
+                LOGGER.info('Route output created: route=%s provider=%s.', route.route_id, type(provider).__name__)
+                create_route_input = getattr(input_record.plugin, "create_route_input", None) if input_record is not None and route.input_id != "mqtt" else None
                 if callable(create_route_input):
                     route_input = create_route_input(route.route_id, route.input.parameters)
                     start = getattr(route_input, "start", None)
@@ -1747,7 +1883,15 @@ class PluginManager:
                         raise ValueError("Passive keyboard service is unavailable.")
                     self._set_route_hotkey(binding_id, binding)
                     self._route_hotkeys[binding_id] = direction
+                if sync_parameters is not None:
+                    try:
+                        self._start_route_mqtt(route, provider, sync_parameters)
+                    except Exception as exc:
+                        LOGGER.warning('Route MQTT startup failed: route=%s error=%s; other input remains available.', route.route_id, type(exc).__name__)
+                        self._notice(f"Route {route.name} MQTT sync unavailable: {self._format_error(exc)}")
+                self._start_route_audio_level(route, provider)
             except Exception as exc:
+                LOGGER.warning('Route construction failed: route=%s error=%s.', route.route_id, type(exc).__name__)
                 self._route_instances.pop(route.route_id, None)
                 route_input = self._route_input_instances.pop(route.route_id, None)
                 if route_input is not None:
@@ -2174,12 +2318,16 @@ class PluginManager:
                 self.dispatch_action_signal(signal.signal_id)
 
     def _run_action_signal(self, signal: ActionSignal, binding_id: str) -> None:
+        started = time.monotonic()
+        index = -1
         try:
             LOGGER.info("Action signal triggered: signal=%s, slots=%d.", signal.signal_id, len(signal.slots))
             for index, slot in enumerate(signal.slots):
                 if self._closing.is_set():
+                    LOGGER.info('Automation cancelled during shutdown: signal=%s next_step=%d.', signal.signal_id, index + 1)
                     break
                 if isinstance(slot, WaitSlot):
+                    LOGGER.info('Automation wait: signal=%s step=%d milliseconds=%d.', signal.signal_id, index + 1, slot.milliseconds)
                     if self._closing.wait(slot.milliseconds / 1000.0):
                         break
                     continue
@@ -2189,12 +2337,16 @@ class PluginManager:
                 runner = getattr(record.plugin, "run_slot", None)
                 if not callable(runner) or not any(action.action_id == slot.action_id for action in record.slot_actions):
                     raise RuntimeError(f"Step {index + 1} action is unavailable.")
+                step_started = time.monotonic()
+                LOGGER.info('Automation step starting: signal=%s step=%d plugin=%s action=%s.', signal.signal_id, index + 1, slot.plugin_id, slot.action_id)
                 runner(slot.action_id, slot.parameters)
+                LOGGER.info('Automation step completed: signal=%s step=%d elapsed_ms=%.0f.', signal.signal_id, index + 1, (time.monotonic() - step_started) * 1000)
             LOGGER.info("Action signal handler returned: signal=%s.", signal.signal_id)
         except Exception as exc:
-            LOGGER.error("Action signal failed: signal=%s, slot_error=%s.", signal.signal_id, exc.__class__.__name__)
+            LOGGER.error("Action signal failed: signal=%s, step=%d, slot_error=%s.", signal.signal_id, index + 1, exc.__class__.__name__)
             self._notice(f"Automation {signal.name} stopped: {self._format_error(exc)}")
         finally:
+            LOGGER.info('Automation worker finished: signal=%s elapsed_ms=%.0f.', signal.signal_id, (time.monotonic() - started) * 1000)
             with self._inflight_lock:
                 self._inflight.pop(binding_id, None)
 
@@ -2731,7 +2883,7 @@ class PluginManager:
             dialog.columnconfigure(0, weight=1)
             dialog.rowconfigure(0, weight=1)
             dialog_frame.columnconfigure(0, weight=1)
-            inputs = [(record.input_name or record.input_id, record.input_id) for record in self.records if record.initialized and record.input_id]
+            inputs = [("None", "")] + [(record.input_name or record.input_id, record.input_id) for record in self.records if record.initialized and record.input_id and record.input_id != "mqtt"]
             outputs = [(candidate.name, candidate.plugin_id) for candidate in providers()]
             input_value = tk.StringVar(value=next((name for name, value in inputs if route is not None and value == route.input_id), inputs[0][0] if inputs else ""))
             output_value = tk.StringVar(value=next((name for name, value in outputs if route is not None and value == route.provider_id), outputs[0][0] if outputs else ""))
@@ -2770,8 +2922,61 @@ class PluginManager:
             output_details.grid(row=1, column=0, sticky="w", pady=(7, 0))
             output_button = ttk.Button(output_card, text="Configure", style="Quiet.TButton")
             output_button.grid(row=0, column=1, rowspan=2, sticky="e", padx=(10, 0))
+            sync_original = route.mqtt_sync if route is not None else None
+            sync_values = sync_original or {}
+            mqtt_enabled = tk.BooleanVar(value=sync_original is not None)
+            profiles = [(str(item["label"]), str(item["value"])) for item in self.mqtt_profile_options()]
+            if sync_original is not None and "profile_id" not in sync_original:
+                profiles.insert(0, ("Legacy broker (preserved)", ""))
+            mqtt_profile = tk.StringVar(value=next((label for label, value in profiles if value == sync_values.get("profile_id", "")), ""))
+            mqtt_name = tk.StringVar(value=str(sync_values.get("ha_name", route.name if route else "")))
+            mqtt_id = tk.StringVar(value=str(sync_values.get("ha_id", "")))
+            mqtt_maximum = tk.StringVar(value=str(sync_values.get("max_value", 100)))
+            audio_sources: dict[str, object] = {'Automatic (route audio source)': 'auto', 'Disabled': 'off'}
+            saved_source = route.audio_level_source if route is not None else 'auto'
+            if isinstance(saved_source, dict):
+                audio_sources['Saved: ' + str(saved_source.get('display_name', 'Audio source'))] = saved_source
+            audio_source = tk.StringVar(value=next((label for label, value in audio_sources.items() if value == saved_source), 'Automatic (route audio source)'))
+            mqtt_frame = ttk.Frame(dialog_frame)
+            mqtt_frame.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+            ttk.Checkbutton(mqtt_frame, text="MQTT sync", variable=mqtt_enabled).grid(row=0, column=0, sticky="w")
+            ttk.Combobox(mqtt_frame, textvariable=mqtt_profile, values=[name for name, _ in profiles], state="readonly").grid(row=0, column=1, sticky="ew")
+            for row_number, (label, variable) in enumerate((("Home Assistant name", mqtt_name), ("Home Assistant ID", mqtt_id), ("Maximum volume", mqtt_maximum)), 1):
+                ttk.Label(mqtt_frame, text=label).grid(row=row_number, column=0, sticky="w")
+                ttk.Entry(mqtt_frame, textvariable=variable).grid(row=row_number, column=1, sticky="ew")
+            ttk.Label(mqtt_frame, text='Audio level source (10 s peak)').grid(row=4, column=0, sticky='w')
+            audio_source_box = ttk.Combobox(mqtt_frame, textvariable=audio_source, values=list(audio_sources), state='readonly')
+            audio_source_box.grid(row=4, column=1, sticky='ew')
+            def refresh_audio_sources() -> None:
+                audio_refresh.state(['disabled'])
+                def worker() -> None:
+                    try:
+                        import core_audio
+                        endpoints = core_audio.enumerate_render_endpoints()
+                    except Exception:
+                        endpoints = None
+                    def complete() -> None:
+                        if not dialog.winfo_exists():
+                            return
+                        audio_refresh.state(['!disabled'])
+                        if endpoints is None:
+                            message.set('Audio sources unavailable. Try Refresh.')
+                            return
+                        current = audio_sources.get(audio_source.get(), 'auto')
+                        audio_sources.clear()
+                        audio_sources.update({'Automatic (route audio source)': 'auto', 'Disabled': 'off'})
+                        for index, endpoint in enumerate(endpoints[:100], 1):
+                            audio_sources[f'{index}: {endpoint.display_name}'] = {'endpoint_id': endpoint.endpoint_id, 'display_name': endpoint.display_name}
+                        if isinstance(current, dict) and current not in audio_sources.values():
+                            audio_sources['Saved: ' + str(current['display_name'])] = current
+                        audio_source.set(next(label for label, value in audio_sources.items() if value == current))
+                        audio_source_box.configure(values=list(audio_sources))
+                    self._post_to_ui(complete)
+                threading.Thread(target=worker, name='audio-level-source-discovery', daemon=True).start()
+            audio_refresh = ttk.Button(mqtt_frame, text='Refresh audio sources', command=refresh_audio_sources)
+            audio_refresh.grid(row=4, column=2, padx=(8, 0))
             status = ttk.Label(dialog_frame, textvariable=message, wraplength=500, style="Muted.TLabel")
-            status.grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 0))
+            status.grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
             def selected_input_id() -> str | None:
                 return dict(inputs).get(input_value.get())
@@ -2827,16 +3032,30 @@ class PluginManager:
             def save() -> None:
                 input_id, provider_id = selected_input_id(), selected_output_id()
                 route_name = normalize_route_name(name_value.get())
-                if not input_id or not provider_id:
-                    message.set("Select both an input source and an output/provider.")
+                if input_id is None or not provider_id:
+                    message.set("Select an output/provider.")
                     return
                 if route_name is None:
                     message.set("Route name must be non-empty and at most 80 characters.")
                     return
                 input_values = input_drafts.setdefault(input_id, {})
                 output_values = output_drafts.setdefault(provider_id, {})
+                sync = None
+                if mqtt_enabled.get():
+                    profile_id = dict(profiles).get(mqtt_profile.get(), "")
+                    sync = ({**sync_original, "max_value": mqtt_maximum.get()}
+                            if sync_original is not None and "profile_id" not in sync_original and not profile_id
+                            else {"profile_id": profile_id, "ha_name": mqtt_name.get(), "ha_id": mqtt_id.get(), "max_value": mqtt_maximum.get()})
+                    sync['audio_level_source'] = audio_sources.get(audio_source.get(), saved_source)
+                    try:
+                        sync = self.validate_route_mqtt(sync)
+                    except ValueError as exc:
+                        message.set(str(exc))
+                        return
                 unchanged = (
                     route is not None
+                    and sync == route.mqtt_sync
+                    and audio_sources.get(audio_source.get(), saved_source) == route.audio_level_source
                     and input_id == route.input_id
                     and provider_id == route.provider_id
                     and route_name == route.name
@@ -2844,7 +3063,7 @@ class PluginManager:
                     and output_values == route.output.parameters
                 )
                 if unchanged or (
-                    self.add_route(input_id, provider_id, route_name, input_values, output_values)
+                    self.add_route(input_id, provider_id, route_name, input_values, output_values, mqtt_sync=sync, audio_level_source=audio_sources.get(audio_source.get(), saved_source))
                     if route is None
                     else self.update_route(
                         route.route_id,
@@ -2853,11 +3072,14 @@ class PluginManager:
                         route_name,
                         input_values,
                         output_values,
+                        route.route_type,
+                        mqtt_sync=sync,
+                        audio_level_source=audio_sources.get(audio_source.get(), saved_source),
                     )
                 ):
                     dialog.destroy(); refresh()
-            ttk.Button(dialog_frame, text="Cancel", style="Quiet.TButton", command=dialog.destroy).grid(row=9, column=1, sticky="e", pady=(16, 0))
-            ttk.Button(dialog_frame, text="Save route", style="Accent.TButton", command=save).grid(row=9, column=2, sticky="e", padx=(8, 0), pady=(16, 0))
+            ttk.Button(dialog_frame, text="Cancel", style="Quiet.TButton", command=dialog.destroy).grid(row=10, column=1, sticky="e", pady=(16, 0))
+            ttk.Button(dialog_frame, text="Save route", style="Accent.TButton", command=save).grid(row=10, column=2, sticky="e", padx=(8, 0), pady=(16, 0))
             input_value.trace_add("write", refresh_input_details)
             output_value.trace_add("write", refresh_output_details)
             input_button.configure(command=configure_input)
@@ -2873,7 +3095,9 @@ class PluginManager:
 
         def duplicate() -> None:
             route = selected_route()
-            if route is not None and self.add_route(route.input_id, route.provider_id, copied_route_name(route.name), dict(route.input.parameters), dict(route.output.parameters), route.route_type):
+            if route is None:
+                return
+            if self.duplicate_route(route.route_id):
                 refresh()
 
         route_actions = ttk.Frame(routes_card, style="Card.TFrame")
@@ -3107,7 +3331,7 @@ class PluginManager:
             raise ValueError("Plugin shutdown timeout cannot be negative.")
         self._closing.set()
         deadline = time.monotonic() + timeout
-        stopped = True
+        stopped = self._stop_route_audio_levels(min(.2, timeout))
         if self._hotkeys is not None:
             try:
                 stopped = self._hotkeys.stop(max(0.0, deadline - time.monotonic())) and stopped
@@ -3115,6 +3339,12 @@ class PluginManager:
                 stopped = False
             self._hotkeys = None
 
+        for sync in tuple(self._route_mqtt_instances.values()):
+            try:
+                sync.shutdown(max(0.0, deadline - time.monotonic()))
+            except Exception:
+                pass
+        self._route_mqtt_instances = {}
         for route_input in tuple(self._route_input_instances.values()):
             try:
                 route_input.shutdown(max(0.0, deadline - time.monotonic()))

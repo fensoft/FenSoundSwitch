@@ -317,6 +317,16 @@ for (const [language, values] of Object.entries({
   it: { "AVR": "AVR", "Mute AVR": "Silenzia AVR", "Mutes a configured AVR profile without toggling it back on.": "Silenzia un profilo AVR configurato senza riattivare l’audio.", "That AVR feature is unavailable.": "Questa funzione AVR non è disponibile.", "That AVR integration is unavailable.": "Questa integrazione AVR non è disponibile." }
 })) Object.assign(SOURCE_TRANSLATIONS[language], values);
 
+Object.assign(SOURCE_TRANSLATIONS.de, {"Mute state must be boolean.": "Der Stummschaltstatus muss ein boolescher Wert sein.", "MQTT sync": "MQTT-Synchronisierung", "None": "Keine", "No local input binding.": "Keine lokale Eingabebelegung.", "Legacy broker (preserved)": "Bisheriger Broker (beibehalten)", "Maximum volume": "Maximale Lautstärke"});
+Object.assign(SOURCE_TRANSLATIONS.es, {"Mute state must be boolean.": "El estado de silencio debe ser booleano.", "MQTT sync": "Sincronización MQTT", "None": "Ninguna", "No local input binding.": "Sin entrada local asignada.", "Legacy broker (preserved)": "Broker anterior (conservado)", "Maximum volume": "Volumen máximo"});
+Object.assign(SOURCE_TRANSLATIONS.fr, {"Mute state must be boolean.": "L’état muet doit être un booléen.", "MQTT sync": "Synchronisation MQTT", "None": "Aucune", "No local input binding.": "Aucune entrée locale associée.", "Legacy broker (preserved)": "Ancien courtier (conservé)", "Maximum volume": "Volume maximal"});
+Object.assign(SOURCE_TRANSLATIONS.it, {"Mute state must be boolean.": "Lo stato di silenziamento deve essere booleano.", "MQTT sync": "Sincronizzazione MQTT", "None": "Nessuno", "No local input binding.": "Nessun ingresso locale associato.", "Legacy broker (preserved)": "Broker precedente (conservato)", "Maximum volume": "Volume massimo"});
+
+Object.assign(SOURCE_TRANSLATIONS.de, {"MQTT sync setting must be boolean.": "Die MQTT-Synchronisierung muss ein boolescher Wert sein.", "MQTT integration is unavailable.": "Die MQTT-Integration ist nicht verfügbar.", "Select an output/provider.": "Wählen Sie einen Ausgang/Anbieter."});
+Object.assign(SOURCE_TRANSLATIONS.es, {"MQTT sync setting must be boolean.": "La sincronización MQTT debe ser booleana.", "MQTT integration is unavailable.": "La integración MQTT no está disponible.", "Select an output/provider.": "Seleccione una salida/proveedor."});
+Object.assign(SOURCE_TRANSLATIONS.fr, {"MQTT sync setting must be boolean.": "Le réglage de synchronisation MQTT doit être un booléen.", "MQTT integration is unavailable.": "L’intégration MQTT est indisponible.", "Select an output/provider.": "Sélectionnez une sortie/un fournisseur."});
+Object.assign(SOURCE_TRANSLATIONS.it, {"MQTT sync setting must be boolean.": "La sincronizzazione MQTT deve essere booleana.", "MQTT integration is unavailable.": "L’integrazione MQTT non è disponibile.", "Select an output/provider.": "Seleziona un’uscita/un fornitore."});
+
 SOURCE_TRANSLATIONS["de"]["Selected monitor is absent; input step skipped."] = "Ausgewählter Monitor fehlt; Eingangsschritt übersprungen.";
 SOURCE_TRANSLATIONS["es"]["Selected monitor is absent; input step skipped."] = "El monitor seleccionado está ausente; se omite el paso de entrada.";
 SOURCE_TRANSLATIONS["fr"]["Selected monitor is absent; input step skipped."] = "Le moniteur sélectionné est absent ; étape de changement d’entrée ignorée.";
@@ -530,5 +540,68 @@ function i18nApplyStatic() {
   }
   for (const node of document.querySelectorAll(".icon-button[aria-label]")) node.setAttribute("aria-label", i18nTranslate("common.close"));
 }
+
+Object.assign(SOURCE_TRANSLATIONS.fr, {
+  "Device & controls": "Appareil & commande",
+  "None": "Aucune",
+  "Measured audio source": "Source audio mesurée",
+  "Audio source": "Source à mesurer",
+  "Controlled device": "Appareil contrôlé",
+  "Volume command input": "Commande du volume",
+  "Route configuration": "Configuration de la route",
+  "New route": "Nouvelle route",
+  "Not saved": "Non enregistrée",
+  "Unsaved changes": "Modifications non enregistrées",
+  "Saved source": "Source enregistrée",
+  "Select an output": "Choisir une sortie",
+  "Duplicate": "Dupliquer",
+  "Copy": "Copie",
+  "Advanced options": "Options avancées",
+  "Maximum over 10 seconds": "Maximum sur 10 secondes",
+  "Measured audio level": "Niveau audio mesuré",
+  "Digital signal, not speaker loudness. No audio recording.": "Signal numérique, pas le bruit des enceintes. Aucun enregistrement audio.",
+  "Loading configuration…": "Chargement de la configuration…",
+  "Save to measure": "Enregistrer pour mesurer",
+  "Audio level source (10 s peak)": "Source du niveau audio (maximum sur 10 s)",
+  "Automatic (route audio source)": "Automatique (source audio de la route)",
+  "Refresh audio sources": "Actualiser les sources audio",
+  "Audio sources unavailable. Try Refresh.": "Sources audio indisponibles. Réessayez avec Actualiser.",
+  "Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.": "Signal numérique, pas le bruit des enceintes. Pour DDC/AVR, sélectionnez la sortie Windows qui transmet le son.",
+  "Select an audio level source: automatic, off, or a Windows endpoint.": "Sélectionnez une source de niveau audio : automatique, désactivée ou une sortie Windows."
+});
+
+Object.assign(SOURCE_TRANSLATIONS.de, {
+  "Device & controls": "Gerät & Steuerung", "Measured audio source": "Gemessene Audioquelle", "Audio source": "Audioquelle",
+  "Controlled device": "Gesteuertes Gerät", "Volume command input": "Lautstärkesteuerung", "Route configuration": "Routenkonfiguration",
+  "New route": "Neue Route", "Not saved": "Nicht gespeichert", "Unsaved changes": "Ungespeicherte Änderungen",
+  "Saved source": "Gespeicherte Quelle", "Select an output": "Ausgang auswählen", "Duplicate": "Duplizieren", "Copy": "Kopie",
+  "Advanced options": "Erweiterte Optionen", "Maximum over 10 seconds": "Maximum über 10 Sekunden", "Measured audio level": "Gemessener Audiopegel",
+  "Loading configuration…": "Konfiguration wird geladen…", "Save to measure": "Zum Messen speichern", "None": "Keine",
+  "Automatic (route audio source)": "Automatisch (Audioquelle der Route)", "Refresh audio sources": "Audioquellen aktualisieren",
+  "Audio sources unavailable. Try Refresh.": "Audioquellen nicht verfügbar. Bitte aktualisieren.",
+  "Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.": "Digitales Signal, nicht die Lautsprecherlautstärke. Für DDC/AVR den Windows-Ausgang mit dem Audiosignal wählen."
+});
+Object.assign(SOURCE_TRANSLATIONS.es, {
+  "Device & controls": "Dispositivo y controles", "Measured audio source": "Fuente de audio medida", "Audio source": "Fuente de audio",
+  "Controlled device": "Dispositivo controlado", "Volume command input": "Control del volumen", "Route configuration": "Configuración de ruta",
+  "New route": "Nueva ruta", "Not saved": "Sin guardar", "Unsaved changes": "Cambios sin guardar",
+  "Saved source": "Fuente guardada", "Select an output": "Seleccionar una salida", "Duplicate": "Duplicar", "Copy": "Copia",
+  "Advanced options": "Opciones avanzadas", "Maximum over 10 seconds": "Máximo en 10 segundos", "Measured audio level": "Nivel de audio medido",
+  "Loading configuration…": "Cargando configuración…", "Save to measure": "Guardar para medir", "None": "Ninguna",
+  "Automatic (route audio source)": "Automática (fuente de audio de la ruta)", "Refresh audio sources": "Actualizar fuentes de audio",
+  "Audio sources unavailable. Try Refresh.": "Fuentes de audio no disponibles. Intenta actualizar.",
+  "Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.": "Señal digital, no volumen de los altavoces. Para DDC/AVR, selecciona la salida de Windows que transmite su audio."
+});
+Object.assign(SOURCE_TRANSLATIONS.it, {
+  "Device & controls": "Dispositivo e controlli", "Measured audio source": "Sorgente audio misurata", "Audio source": "Sorgente audio",
+  "Controlled device": "Dispositivo controllato", "Volume command input": "Controllo del volume", "Route configuration": "Configurazione percorso",
+  "New route": "Nuovo percorso", "Not saved": "Non salvato", "Unsaved changes": "Modifiche non salvate",
+  "Saved source": "Sorgente salvata", "Select an output": "Seleziona un’uscita", "Duplicate": "Duplica", "Copy": "Copia",
+  "Advanced options": "Opzioni avanzate", "Maximum over 10 seconds": "Massimo su 10 secondi", "Measured audio level": "Livello audio misurato",
+  "Loading configuration…": "Caricamento configurazione…", "Save to measure": "Salva per misurare", "None": "Nessuna",
+  "Automatic (route audio source)": "Automatica (sorgente audio del percorso)", "Refresh audio sources": "Aggiorna sorgenti audio",
+  "Audio sources unavailable. Try Refresh.": "Sorgenti audio non disponibili. Prova ad aggiornare.",
+  "Digital signal, not speaker loudness. For DDC/AVR, select the Windows output carrying its audio.": "Segnale digitale, non volume degli altoparlanti. Per DDC/AVR, seleziona l’uscita Windows che trasporta l’audio."
+});
 
 window.FenI18n = { applyStatic: i18nApplyStatic, setLanguage: i18nSetLanguage, source: i18nSource, t: i18nTranslate };
