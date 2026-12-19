@@ -8,7 +8,10 @@
       Scope="perMachine"
       InstallerVersion="500"
       Compressed="yes">
+    <!-- Preserve shared components/shortcut during upgrade. Keep component
+         key paths, generated GUID inputs and shortcut identity stable. -->
     <MajorUpgrade
+        Schedule="afterInstallExecute"
         AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />

@@ -10,6 +10,7 @@ so that exiting the application cannot remove a file still needed by MSI.
 from __future__ import annotations
 
 import ctypes
+import base64
 import hashlib
 import hmac
 from http.client import HTTPException
@@ -347,11 +348,11 @@ def _windows_installer_path() -> Path:
 
 
 def launch_installer(download: DownloadedUpdate) -> None:
-    """Start visible MSI UI. The caller must then perform normal app shutdown.
+    """Hand off to a current-user install/relaunch helper, then shut down normally.
 
     The worker has verified the digest. Identity, size, and modification metadata
     must still match before handoff, without hashing a large file on the UI
-    thread. A failed process creation leaves the application running.
+    thread. A failed helper process creation leaves the application running.
     """
     if sys.platform != "win32":
         raise UpdateError("Installing updates requires Windows.")
@@ -376,14 +377,42 @@ def launch_installer(download: DownloadedUpdate) -> None:
         ):
             raise UpdateError("The downloaded installer is no longer valid.")
         executable = _windows_installer_path()
+        powershell = executable.parent / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        if not powershell.is_file():
+            raise UpdateError("Windows PowerShell could not be found. The application will remain open.")
+        command = _install_and_restart_script(executable, download.path, Path(sys.executable))
         subprocess.Popen(
-            [str(executable), "/i", str(download.path), "/norestart"],
+            [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+             "-EncodedCommand", base64.b64encode(command.encode("utf-16-le")).decode("ascii")],
             shell=False,
             close_fds=True,
             cwd=str(directory),
+            creationflags=0x08000000,  # CREATE_NO_WINDOW: helper only, MSI UI remains visible.
         )
         download._handed_off = True
     except UpdateError:
         raise
     except (OSError, ValueError, TypeError):
         raise UpdateError("Windows Installer could not be started. The application will remain open.") from None
+
+
+def _install_and_restart_script(installer: Path, package: Path, application: Path) -> str:
+    """Fixed current-user helper; never elevate the relaunched application.
+
+    MSI's own service owns elevation. No restart on cancellation, failure, or
+    reboot-required success: in the latter case files may still be pending.
+    Single-quoted literals keep spaces, apostrophes and shell metacharacters data.
+    """
+    def literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    arguments = subprocess.list2cmdline(["/i", str(package), "/norestart"])
+    return (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$installation = Start-Process -FilePath {literal(str(installer))} "
+        f"-ArgumentList {literal(arguments)} -Wait -PassThru\n"
+        "if ($installation.ExitCode -eq 0) {\n"
+        f"    Start-Process -FilePath {literal(str(application))} "
+        f"-ArgumentList '--foreground' -WorkingDirectory {literal(str(application.parent))}\n"
+        "}\n"
+    )

@@ -335,10 +335,22 @@ class UpdaterTests(unittest.TestCase):
     def test_launcher_uses_absolute_system_installer_and_visible_ui_without_shell(self):
         download = self.download()
         installer = self.root / "System32" / "msiexec.exe"
+        powershell = installer.parent / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        powershell.parent.mkdir(parents=True)
+        powershell.touch()
         self.Popen.side_effect = None
         with patch.object(updater.sys, "platform", "win32"), patch.object(updater, "_windows_installer_path", return_value=installer):
             updater.launch_installer(download)
-        self.Popen.assert_called_once_with([str(installer), "/i", str(download.path), "/norestart"], shell=False, close_fds=True, cwd=str(download.directory))
+        self.Popen.assert_called_once()
+        arguments = self.Popen.call_args.args[0]
+        self.assertEqual(arguments[:6], [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"])
+        import base64
+        command = base64.b64decode(arguments[6]).decode("utf-16-le")
+        self.assertIn("-Wait -PassThru", command)
+        self.assertIn("if ($installation.ExitCode -eq 0)", command)
+        self.assertIn("--foreground", command)
+        self.assertNotIn("-Verb", command)
+        self.assertEqual(self.Popen.call_args.kwargs, dict(shell=False, close_fds=True, cwd=str(download.directory), creationflags=0x08000000))
         self.assertTrue(download._handed_off)
         download.cleanup()
         self.assertTrue(download.path.exists(), "MSI must survive app shutdown after handoff")
@@ -349,11 +361,15 @@ class UpdaterTests(unittest.TestCase):
 
     def test_launcher_failure_preserves_application_and_allows_cleanup(self):
         download = self.download()
+        powershell = self.root / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        powershell.parent.mkdir(parents=True)
+        powershell.touch()
         self.Popen.side_effect = OSError("process creation failed")
         with patch.object(updater.sys, "platform", "win32"), patch.object(updater, "_windows_installer_path", return_value=self.root / "msiexec.exe"):
             with self.assertRaisesRegex(updater.UpdateError, "remain open"):
                 updater.launch_installer(download)
         self.assertFalse(download._handed_off)
+        self.Popen.assert_called_once()
         download.cleanup()
         self.assertFalse(download.directory.exists())
 

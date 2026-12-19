@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-19
+
+### Fixed
+
+- Install the new version before removing obsolete components, preserving the shared Start menu shortcut during MSI upgrades instead of removing it first.
+- In-app updates reopen FenSoundSwitch after successful installation in the original user context. Failed, cancelled, or reboot-required installs do not relaunch it.
+
 ## [1.6.2] - 2026-12-19
 
 ### Changed

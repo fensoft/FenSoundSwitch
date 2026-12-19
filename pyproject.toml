@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fensoundswitch"
-version = "1.6.2"
+version = "1.6.3"
 description = "FenSoundSwitch route-based monitor and network receiver volume controller."
 readme = "README.md"
 requires-python = ">=3.10,<3.11"
