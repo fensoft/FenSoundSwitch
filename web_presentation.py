@@ -203,7 +203,7 @@ class WebPresentationController:
         dispatch_action: Callable[[str, Mapping[str, Any]], Any],
         allowed_actions: Collection[str],
         on_exit: Callable[[], None],
-        on_minimize: Callable[[], None],
+        on_minimize: Callable[[], bool | None],
         on_visibility: Callable[[bool], None],
         on_tray_recovery: Callable[[], None],
         on_child_failure: Callable[[str], None] | None = None,
@@ -517,12 +517,8 @@ class WebPresentationController:
             return None
         if method == "close":
             self._require_params(params, set())
-            with self._lock:
-                self._intentional_exit = True
-                self._state = PresentationState.CLOSING
-            self._on_visibility(False)
-            self._on_exit()
-            return None
+            # Only hide after the primary confirms a usable tray restore path.
+            return {"hidden": self._on_minimize() is True}
         raise InvalidPresentationMessage("Method is not allowed.")
 
     def _snapshot_result(self, known_revision: int | None) -> dict[str, Any]:

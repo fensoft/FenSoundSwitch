@@ -673,3 +673,5 @@ mock-only page, run `runRouteWorkspaceChecks()` to check draft persistence,
 empty input, MQTT-independent sources, save retries/frozen controls, stale
 endpoint responses, duplication and missing-meter state. Never inject this
 fixture into a live application session.
+
+Window-close requests now use the primary tray-confirmation path rather than shutdown. The child cancels the close event and hides only after confirmation; bridge-triggered destruction bypasses this interception during real shutdown. Tray Exit and updater/restart shutdown remain unchanged.

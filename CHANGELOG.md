@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-19
+
+### Changed
+
+- Closing the command-center window now hides it to the tray instead of quitting. Tray Exit still shuts down; failed or unavailable tray confirmation keeps the window accessible.
 ## [1.6.1] - 2026-12-19
 
 ### Fixed

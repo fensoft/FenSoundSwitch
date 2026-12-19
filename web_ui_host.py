@@ -455,6 +455,22 @@ class WebApi:
         return {"ok": True, "result": selected if isinstance(selected, str) else None}
 
 
+def make_close_handler(window: Any, bridge: Any, shutting_down: threading.Event, on_hidden: Callable[[], None] = lambda: None) -> Callable[[], bool]:
+    def closing() -> bool:
+        if shutting_down.is_set():
+            return True
+        try:
+            result = bridge.request("close", {})
+            if isinstance(result, dict) and result.get("hidden") is True:
+                window.hide()
+                on_hidden()
+        except Exception:
+            # Keep a usable window if the primary/tray is unavailable.
+            pass
+        return False
+    return closing
+
+
 def run(bootstrap: Bootstrap) -> int:
     try:
         import webview  # type: ignore[import-not-found]
@@ -470,8 +486,10 @@ def run(bootstrap: Bootstrap) -> int:
         return 3
 
     window_holder: list[Any] = []
+    shutting_down = threading.Event()
 
     def close_window() -> None:
+        shutting_down.set()
         if window_holder:
             try:
                 window_holder[0].destroy()
@@ -532,7 +550,7 @@ def run(bootstrap: Bootstrap) -> int:
             pass
 
     window.events.minimized += lambda: notify_parent("minimize")
-    window.events.closing += lambda: notify_parent("close")
+    window.events.closing += make_close_handler(window, bridge, shutting_down, lambda: setattr(api, "_last_visible_request", False))
     bridge.start()
     try:
         webview.start(

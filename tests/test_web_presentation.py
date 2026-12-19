@@ -151,8 +151,8 @@ class ControllerRequestTests(unittest.TestCase):
 
         self.assertEqual(action["result"], {"accepted": True})
         dispatcher.assert_called_once_with("set-volume", {"volume": 33})
-        self.assertEqual(callbacks, [("visible", True), ("visible", True), "minimize", "tray", ("visible", False), "exit"])
-        self.assertEqual(controller.state, PresentationState.CLOSING)
+        self.assertEqual(callbacks, [("visible", True), ("visible", True), "minimize", "tray", "minimize"])
+        self.assertNotEqual(controller.state, PresentationState.CLOSING)
 
     def test_safe_action_validation_message_crosses_the_pipe_boundary(self) -> None:
         controller, _, dispatcher = self.make_controller()

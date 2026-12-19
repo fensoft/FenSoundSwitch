@@ -152,7 +152,7 @@ class MonitorVolumeApp:
         self._web_only = sys.platform == "darwin"
         self.root.title("FenSoundSwitch")
         self.root.resizable(False, False)
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.protocol("WM_DELETE_WINDOW", self.minimize_to_tray)
         self.root.bind("<Unmap>", self.on_window_unmap)
 
         self.theme_state = read_windows_theme_state()
@@ -1818,10 +1818,13 @@ class MonitorVolumeApp:
             self._presentation_requested_visible = True
             self._in_tray = False
 
-    def _on_web_minimize(self) -> None:
+    def _on_web_minimize(self) -> bool:
+        if self._tray_icon is None:
+            return False
+        self._tray_icon.show()
+        self._in_tray = True
         self._presentation_requested_visible = False
-        if self._tray_icon is not None:
-            self._tray_icon.show(); self._in_tray = True
+        return True
 
     def _recover_web_tray(self) -> None:
         if self._tray_icon is not None:

@@ -4,6 +4,7 @@ import ast
 import base64
 import json
 import re
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -12,6 +13,26 @@ import web_ui_host
 
 
 class WebUiBootstrapTests(unittest.TestCase):
+    def test_close_hides_only_after_tray_confirmation_and_shutdown_can_destroy(self):
+        window, bridge, hidden = Mock(), Mock(), Mock()
+        stopping = threading.Event()
+        handler = web_ui_host.make_close_handler(window, bridge, stopping, hidden)
+        bridge.request.return_value = {'hidden': False}
+        self.assertFalse(handler())
+        window.hide.assert_not_called()
+        bridge.request.side_effect = web_ui_host.ProtocolError('offline')
+        self.assertFalse(handler())
+        window.hide.assert_not_called()
+        bridge.request.side_effect = None
+        bridge.request.return_value = {'hidden': True}
+        self.assertFalse(handler())
+        window.hide.assert_called_once()
+        hidden.assert_called_once()
+        stopping.set()
+        bridge.request.reset_mock()
+        self.assertTrue(handler())
+        bridge.request.assert_not_called()
+
     def setUp(self) -> None:
         self.authkey = bytes(range(32))
         self.encoded_key = base64.urlsafe_b64encode(self.authkey).decode("ascii").rstrip("=")

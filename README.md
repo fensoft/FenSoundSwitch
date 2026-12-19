@@ -22,6 +22,7 @@ Build named routes for the rooms and devices you use. Choose a monitor or receiv
 - The Onkyo input picker marks the last confirmed active input with **★**, including on older receivers such as the TX-NR609. Opening or refreshing the editor reads the current input without switching it; an unavailable current-input query clears the marker.
 - See a clean Windows 11 or macOS-style volume overlay.
 - Keep the app quietly available in the notification area.
+- Closing the window hides it to the tray; use **Exit** in the tray menu to quit.
 - Build automations for monitor input, brightness, contrast, MQTT publishing, bounded HTTP requests, Windows power plans and audio devices, or optional Discord output switching. Run them when the app starts, from a keyboard shortcut, from a notification-area menu item, or from any combination of those triggers.
 - Keep the Windows default playback and/or voice output active by rendering silence, continuously or after recent mouse movement.
 - Start automatically with Windows.
