@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-19
+
+### Fixed
+
+- Clicking Download and install now directly starts the verified update flow without a second Tk confirmation behind the command center. Automatic update offers still ask first; Windows Installer UI and administrator consent remain unchanged.
+- Keep the command center steady: remove the layout-shifting applying-changes banner, show dismissible error notifications without moving content, reserve connection-indicator space, and avoid rebuilding unchanged pages during polling.
+
 ## [1.6.0] - 2026-12-19
 
 ### Changed

@@ -359,7 +359,7 @@ class MonitorVolumeApp:
         elif manual or release.version not in self._notified_update_versions:
             self.install_available_update()
 
-    def install_available_update(self) -> None:
+    def install_available_update(self, *, accepted: bool = False) -> None:
         if self._closing or self._update_busy or not self._update_supported:
             return
         release = self._available_update
@@ -372,20 +372,21 @@ class MonitorVolumeApp:
         # next queue poll is then already scheduled while the dialog is open.
         try:
             self._update_prompt_after_id = self.root.after_idle(
-                lambda: self._confirm_available_update(release),
+                lambda: self._confirm_available_update(release, accepted=accepted),
             )
         except Exception as exc:
             self._update_failed(exc, notify=False)
 
-    def _confirm_available_update(self, release: ReleaseUpdate) -> None:
+    def _confirm_available_update(self, release: ReleaseUpdate, *, accepted: bool = False) -> None:
         self._update_prompt_after_id = None
         if self._closing:
             return
         try:
-            accepted = messagebox.askyesno(
-                tr("update.title"), tr("update.prompt").format(version=release.version),
-                parent=self.root,
-            )
+            if not accepted:
+                accepted = messagebox.askyesno(
+                    tr("update.title"), tr("update.prompt").format(version=release.version),
+                    parent=self.root,
+                )
         finally:
             self._update_busy = False
         if not accepted or self._closing:
@@ -1539,7 +1540,9 @@ class MonitorVolumeApp:
             self.check_for_updates(manual=True)
             return {"accepted": True}
         if action == "update.install":
-            self.install_available_update()
+            # The explicitly labelled web button is the user's acceptance.
+            # Do not place a second Tk dialog behind the WebView window.
+            self.install_available_update(accepted=True)
             return {"accepted": True}
         manager = self._plugin_manager
         response: dict[str, object] | None = None

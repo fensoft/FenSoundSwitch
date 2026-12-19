@@ -236,7 +236,7 @@ class UpdateGUITests(unittest.TestCase):
         app._dispatch_web_action("update.check", {})
         app._dispatch_web_action("update.install", {"url": "https://evil.invalid"})
         app.check_for_updates.assert_called_once_with(manual=True)
-        app.install_available_update.assert_called_once_with()
+        app.install_available_update.assert_called_once_with(accepted=True)
         self.assertEqual(app._update_snapshot(), {
             "supported": True, "state": "idle", "version": "1.4.0",
         })
@@ -254,6 +254,21 @@ class UpdateGUITests(unittest.TestCase):
         ask.assert_not_called()
         download.assert_not_called()
         app.root.after_cancel.assert_any_call("update-prompt")
+
+    def test_explicit_install_click_downloads_without_second_confirmation(self) -> None:
+        app = self.make_app()
+        app._available_update = self.release
+        with patch('gui.messagebox.askyesno') as ask, patch('gui.threading.Thread') as thread, patch('gui.download_update') as download:
+            app._dispatch_web_action('update.install', {})
+            thread.assert_not_called()
+            self.run_idle(app)
+            ask.assert_not_called()
+            download.assert_not_called()  # Still off the UI thread.
+            self.assertEqual(app._update_state, 'downloading')
+            self.assertEqual(thread.call_args.kwargs['name'], 'update-download')
+            thread.return_value.start.assert_called_once()
+            app._dispatch_web_action('update.install', {})
+            self.assertEqual(thread.call_count, 1)
 
     def test_daily_check_firing_during_prompt_keeps_future_checks_scheduled(self) -> None:
         app = self.make_app()

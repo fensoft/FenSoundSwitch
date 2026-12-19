@@ -29,6 +29,7 @@ Build named routes for the rooms and devices you use. Choose a monitor or receiv
 - Follow the Windows language automatically or choose English, German, Spanish, French, or Italian for the command center.
 - Check the exact release tag, or `dev` for source/local builds, on the About page.
 - Accept an update notification to download and install the latest Windows release, or check from About.
+- In About, **Download and install** is your confirmation: it starts the verified download and installer without a second app dialog. Windows may still request administrator approval; the app closes after installer handoff.
 
 ## Route audio activity (Windows)
 

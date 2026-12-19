@@ -117,15 +117,21 @@ function setConnection(mode, label) {
   const target = document.querySelector("#connection-status");
   target.className = `connection is-${mode}`;
   target.lastElementChild.textContent = label;
-  target.hidden = mode === "online";
+  target.hidden = false;
+  target.setAttribute('aria-hidden', String(mode === 'online'));
 }
 
-function showNotice(message, error = false, retry = false) {
+function showNotice(message, error = false, retry = false, kind = 'operation') {
+  const noticeKey = JSON.stringify([message,error,retry,kind]);
+  if (state.noticeKey === noticeKey && notices.childElementCount) return;
+  state.noticeKey = noticeKey;
+  state.noticeKind = message ? kind : null;
   notices.replaceChildren();
   if (!message) return;
   const box = element("div", { class: `notice${error ? " is-error" : ""}`, role: error ? "alert" : "status" });
   box.append(element("p", { text: message }));
   if (retry) box.append(element("button", { class: "secondary", type: "button", text: t("common.reconnect"), onclick: pollSnapshot }));
+  box.append(element('button', {class:'icon-button',type:'button','aria-label':t('common.close'),text:'×',onclick:()=>showNotice('')}));
   notices.append(box);
 }
 
@@ -142,13 +148,13 @@ async function pollSnapshot() {
       applyLanguage();
       state.failures = 0;
       setConnection("online", t("common.connected"));
-      showNotice("");
+      if (state.noticeKind === 'connection') showNotice("");
       render();
     }
   } catch (error) {
     state.failures += 1;
     setConnection("offline", t("common.disconnected"));
-    showNotice(sourceText(safeText(error.message, t("error.connection"))), true, true);
+    showNotice(sourceText(safeText(error.message, t("error.connection"))), true, true, 'connection');
     if (!state.snapshot) renderError(t("error.connect"));
     if (state.page === "routes" && routeWorkspace.mounted) updateRouteLiveState(routeWorkspace.mounted);
   } finally {
@@ -178,6 +184,13 @@ function switchPage(page) {
 function render() {
   content.setAttribute("aria-busy", "false");
   if (!state.snapshot) return;
+  // These pages have no live meter. Do not replace focused controls merely
+  // because an unrelated route or diagnostic sample changed in the snapshot.
+  const sections = {actions:['signals'],integrations:['integrations','mqtt_profiles','avr_profiles'],appearance:['appearance'],settings:['settings'],about:['application']};
+  const keys = sections[state.page];
+  const renderKey = keys ? JSON.stringify([state.page,state.language,...keys.map(key=>state.snapshot[key])]) : null;
+  if (renderKey !== null && render.lastKey === renderKey && content.childElementCount) return;
+  render.lastKey = renderKey;
   const renderer = { routes: renderRoutes, actions: renderActions, integrations: renderIntegrations, appearance: renderAppearance, settings: renderSettings, diagnostics: renderDiagnostics, about: renderAbout }[state.page];
   renderer();
 }
@@ -1244,7 +1257,7 @@ async function runAutomation(id) {
 }
 
 async function execute(method, params) {
-  showNotice(t("common.applying"));
+  showNotice("");
   try { await nativeRequest(method, params); state.revision = -1; await pollSnapshot(); }
   catch (error) { showNotice(sourceText(safeText(error.message, t("error.operation"))), true); }
 }
